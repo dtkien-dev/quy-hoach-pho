@@ -10,5 +10,12 @@ edition = "2021"
 pho = { path = "pho" }
 macroquad = "0.4"
 
+# Linux cần gói libasound2-dev để có tiếng nên phải bật riêng: --features alsa
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+macroquad = { version = "0.4", features = ["audio"] }
+
+[features]
+alsa = ["macroquad/audio"]
+
 [profile.dev]
 opt-level = 2

@@ -1,4 +1,6 @@
 mod game;
+mod score;
+mod sound;
 use game::*;
 use macroquad::prelude::*;
 use pho::sim::*;
@@ -17,7 +19,9 @@ async fn main() {
         g.bot();
         g.step();
     }
-    let (mut acc, mut best, mut tool, mut speed, mut layer) = (0.0, 0, Tool::Road, 1.0, 0);
+    let (mut acc, mut tool, mut speed, mut layer) = (0.0, Tool::Road, 1.0, 0);
+    let mut best = score::load();
+    let mut snd = sound::Sounds::new().await;
     loop {
         if is_key_pressed(KeyCode::Enter) && (!playing || g.over()) {
             g = Game::new(city, (get_time() * 1000.0) as u64);
@@ -53,19 +57,37 @@ async fn main() {
                     _ => {}
                 }
             } else if is_mouse_button_pressed(MouseButton::Left) {
-                if let Err(e) = g.build(tool, mouse) { g.note = (e.into(), 1.5) }
+                match g.build(tool, mouse) {
+                    Ok(()) => snd.play(&snd.build),
+                    Err(e) => {
+                        g.note = (e.into(), 1.5);
+                        snd.play(&snd.deny);
+                    }
+                }
             }
             if tool == Tool::Light {
                 let by = mouse_wheel().1 + is_key_pressed(KeyCode::E) as i32 as f32 - is_key_pressed(KeyCode::Q) as i32 as f32;
                 if by != 0.0 { g.tune(mouse, by.signum()); }
             }
+            let before = (g.accidents, rushing(&g));
             acc += get_frame_time().min(0.05) * speed;
             while acc >= DT {
                 g.step();
                 acc -= DT;
             }
-            best = best.max(g.trips);
+            if g.accidents > before.0 { snd.play(&snd.crash) }
+            if rushing(&g) && !before.1 { snd.play(&snd.horn) }
+            if g.over() {
+                snd.play(&snd.over);
+                if g.trips > best[city] && !st.demo() {
+                    best[city] = g.trips;
+                    score::save(&best);
+                }
+            }
         }
+
+        if is_key_pressed(KeyCode::M) { snd.muted = !snd.muted }
+        snd.traffic(if playing && !g.over() { g.sim.agents.len() as f32 / MAX_CARS as f32 } else { 0.0 });
 
         st.begin();
         let map = &g.sim.map;
@@ -79,7 +101,7 @@ async fn main() {
         }
         if let Some((hub, t)) = g.rush().filter(|_| playing) {
             // Nhấp nháy khi báo trước, sáng hẳn khi cao điểm.
-            if t < 0.0 || g.time % 1.0 < 0.6 { cam.ring(g.sim.map.pos(hub), 13.0, RED2) }
+            if rushing(&g) || g.time % 1.0 < 0.6 { cam.ring(g.sim.map.pos(hub), 13.0, RED2) }
             let s = if t < 0.0 { format!("GIỜ CAO ĐIỂM đợt {}: mọi người đổ về vòng đỏ", g.wave()) } else { format!("Còn {t:.0} giây tới giờ cao điểm đợt {}", g.wave()) };
             st.tag(&s, st.w / 2.0, 36.0, 32, if t < 0.0 { RED2 } else { AMBER });
         }
@@ -94,14 +116,15 @@ async fn main() {
                 "Mỗi hai chuyến xe tới nơi thu về 1 triệu.".into(),
                 "Chọn đèn, trỏ vào nhánh đường: lăn chuột hoặc Q/E chỉnh giây xanh.".into(),
                 "Giờ cao điểm đợt sau đông hơn đợt trước, dân cũng nóng tính dần.".into(),
-                "TAB xem nguy cơ tai nạn, kẹt xe. SPACE tua nhanh x3".into(),
+                "TAB xem nguy cơ tai nạn, kẹt xe. SPACE tua nhanh x3. M tắt tiếng".into(),
+                format!("Điểm cao ở phố này: {} chuyến", best[city]),
                 "ENTER để nhận nhiệm sở, phím trái/phải đổi bản đồ".into(),
             ]);
             let c = &CITIES[city];
             st.tag(&format!("<-  {}/{} {}: {}  ->", city + 1, CITIES.len(), c.name, c.hint), st.w / 2.0, 122.0, 32, AMBER);
         } else if g.over() {
             st.card("DÂN HẾT CHỊU NỔI", &[
-                format!("{} chuyến xe tới nơi   (cao nhất: {best})", g.trips),
+                format!("{} chuyến xe tới nơi   (cao nhất: {})", g.trips, best[city]),
                 format!("{} vụ tai nạn", g.accidents),
                 format!("Trụ được {:.0} giây", g.time),
                 "ENTER để quy hoạch lại, phím trái/phải đổi bản đồ".into(),
@@ -109,6 +132,10 @@ async fn main() {
         }
         st.end().await;
     }
+}
+
+fn rushing(g: &Game) -> bool {
+    g.rush().is_some_and(|(_, t)| t < 0.0)
 }
 
 fn conf() -> Conf {

@@ -3,7 +3,7 @@ use macroquad::prelude::*;
 use pho::sim::*;
 
 pub const DT: f32 = 1.0 / 60.0;
-const MAX_CARS: usize = 420;
+pub const MAX_CARS: usize = 420;
 /// Một đợt giờ cao điểm: bao lâu một đợt, báo trước lúc nào, bắt đầu lúc nào.
 const WAVE: f32 = 75.0;
 const WARN: f32 = 35.0;
