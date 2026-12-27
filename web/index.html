@@ -2,32 +2,48 @@
 <html lang="vi">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="data:,">
 <title>Quy Hoạch Phố</title>
 <style>
   html, body { margin: 0; height: 100%; background: #17141f; overflow: hidden; }
-  canvas { display: block; width: 100%; height: 100%; outline: none; }
+  canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
   #loading { position: absolute; inset: 0; display: grid; place-content: center; color: #fff5d9; font: 20px monospace; }
+  #rotate { display: none; position: absolute; inset: auto 0 12% 0; text-align: center; color: #fff5d9; font: 18px monospace; pointer-events: none; }
+  @media (orientation: portrait) and (pointer: coarse) { #rotate { display: block; } }
 </style>
 </head>
 <body>
 <div id="loading" role="status">Đang tải phố xá...</div>
-<canvas id="glcanvas" tabindex="1" aria-label="Quy Hoạch Phố, chơi bằng chuột và bàn phím"></canvas>
+<div id="rotate">Xoay ngang điện thoại để chơi dễ hơn</div>
+<canvas id="glcanvas" tabindex="1" aria-label="Quy Hoạch Phố, chơi bằng chuột, bàn phím hoặc cảm ứng"></canvas>
 <!-- Phần mạng (không dùng) của bundle gán biến này mà quên khai báo. -->
 <script>var register_plugin;</script>
 <script src="mq_js_bundle.js"></script>
 <script>
-  // Điểm cao cho src/score.rs. localStorage có thể bị trình duyệt chặn, khi đó chỉ là không lưu.
-  const key = city => "quy-hoach-pho/diem-cao/" + city;
+  // Phần trang web của src/store.rs. localStorage có thể bị trình duyệt chặn, khi đó chỉ là không lưu.
+  const key = (name, i) => "quy-hoach-pho/" + ["diem-cao", "cai-dat"][name] + "/" + i;
   miniquad_add_plugin({
-    name: "pho_score",
+    name: "pho",
     register_plugin: imports => {
-      imports.env.pho_load = city => {
+      imports.env.pho_load = (name, i) => {
         document.getElementById("loading").style.display = "none";
-        try { return Number(localStorage.getItem(key(city))) >>> 0; } catch { return 0; }
+        try { return parseInt(localStorage.getItem(key(name, i)) ?? "-1", 10); } catch { return -1; }
       };
-      imports.env.pho_save = (city, trips) => {
-        try { localStorage.setItem(key(city), trips >>> 0); } catch {}
+      imports.env.pho_save = (name, i, value) => {
+        try { localStorage.setItem(key(name, i), value >>> 0); } catch {}
+      };
+      // Trình duyệt không có WebAudio thì chơi không tiếng, thay vì treo ở màn tải.
+      if (!(window.AudioContext || window.webkitAudioContext)) {
+        for (const f of ["init", "play_buffer", "source_set_volume", "source_stop", "source_delete"]) imports.env["audio_" + f] = () => 0;
+        imports.env.audio_add_buffer = imports.env.audio_source_is_loaded = () => 1;
+      }
+      // 0: không hỗ trợ (iPhone), 1: đang thường, 2: đang toàn màn hình.
+      imports.env.pho_fullscreen = toggle => {
+        if (!document.fullscreenEnabled) return 0;
+        const on = document.fullscreenElement != null;
+        if (toggle) (on ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+        return on ? 2 : 1;
       };
     },
   });

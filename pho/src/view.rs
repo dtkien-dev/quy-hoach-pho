@@ -26,7 +26,8 @@ fn hash(a: i32, b: i32, c: i32) -> u32 {
 }
 
 pub fn window(title: &str) -> Conf {
-    Conf { window_title: title.into(), window_width: 1280, window_height: 720, ..Default::default() }
+    // high_dpi: điện thoại vẽ đủ điểm ảnh thật, không thì chữ nhỏ bị rụng nét.
+    Conf { window_title: title.into(), window_width: 1280, window_height: 720, high_dpi: true, ..Default::default() }
 }
 
 /// Canvas độ phân giải thấp, phông chữ và chế độ tự chơi để chụp ảnh.

@@ -93,8 +93,9 @@ impl Sounds {
         s
     }
 
-    pub fn play(&self, s: &Sound) {
-        if !SILENT && !self.muted { play_sound(s, PlaySoundParams { looped: false, volume: 0.5 }) }
+    /// `level` 0..=10 theo cài đặt.
+    pub fn play(&self, s: &Sound, level: u32) {
+        if !SILENT && !self.muted && level > 0 { play_sound(s, PlaySoundParams { looped: false, volume: level as f32 * 0.07 }) }
     }
 
     /// Tiếng xe nền to dần theo mức đông 0..1.

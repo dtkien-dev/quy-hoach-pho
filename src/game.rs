@@ -292,7 +292,7 @@ impl Game {
                     None => "Nối hai khu chưa thông nhau".into(),
                 }
             }
-            Tool::Light if map.nodes[i].control != Control::None => "Lăn chuột hoặc Q/E: chỉnh giây xanh của trục đang trỏ".into(),
+            Tool::Light if map.nodes[i].control != Control::None => "Bấm để chọn rồi +/-, hoặc lăn chuột, Q/E: chỉnh giây xanh".into(),
             Tool::Light => format!("Nguy cơ tai nạn {}%/phút -> 0%", pct(self.node_risk(i))),
             Tool::Median if !map.edges[i].open => "Chưa có đường ở đây".into(),
             Tool::Median if map.edges[i].median => "Đã phân cách: không còn đối đầu".into(),

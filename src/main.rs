@@ -1,10 +1,13 @@
 mod game;
-mod score;
 mod sound;
+mod store;
+mod ui;
 use game::*;
 use macroquad::prelude::*;
 use pho::sim::*;
 use pho::view::*;
+use store::{Name, Settings};
+use ui::{Act, View, LAYERS};
 
 #[macroquad::main(conf)]
 async fn main() {
@@ -20,31 +23,71 @@ async fn main() {
         g.step();
     }
     let (mut acc, mut tool, mut speed, mut layer) = (0.0, Tool::Road, 1.0, 0);
-    let mut best = score::load();
+    let mut best: [u32; CITIES.len()] = store::load(Name::Best).map(|b| b.unwrap_or(0));
+    let mut set = Settings::load();
     let mut snd = sound::Sounds::new().await;
+    let mut menu = false;
+    // Chỗ đang trỏ trên phố, đèn đã bấm chọn, và nút đang được nhấn giữ.
+    let (mut hover, mut pin, mut held) = (Vec2::ZERO, None, None);
     loop {
-        if is_key_pressed(KeyCode::Enter) && (!playing || g.over()) {
-            g = Game::new(city, (get_time() * 1000.0) as u64);
-            playing = true;
-        }
-        if !playing || g.over() {
-            let by = is_key_pressed(KeyCode::Right) as usize + is_key_pressed(KeyCode::Left) as usize * (CITIES.len() - 1);
-            if by > 0 {
-                city = (city + by) % CITIES.len();
-                g = Game::new(city, 4);
-                playing = false;
-            }
-        }
         // Thu phóng sao cho cả lưới vừa khung hình.
         let size = vec2(g.sim.map.nx as f32, g.sim.map.ny as f32) - 1.0;
         let cam = Cam::new(&st, size / 2.0 * S, 22.0 / (size.x + size.y));
-        let mut mouse = cam.unproject(st.mouse());
-        for (key, t) in [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4].into_iter().zip(TOOLS) {
-            if is_key_pressed(key) { tool = t.0 }
+        let idle = !playing || g.over();
+
+        let green = |g: &Game, pin: Option<Vec2>| {
+            let (n, along_x) = g.light_at(pin?)?;
+            let Control::Timed { x, y, .. } = g.sim.map.nodes[n].control else { return None };
+            Some(if along_x { x } else { y })
+        };
+        let view = View { g: &g, playing, menu, tool, speed, layer, set: &set, green: green(&g, pin) };
+        let over = ui::buttons(&st, &view).iter().find(|b| b.r.contains(st.mouse())).map(|b| b.act);
+        let mut acts = vec![];
+        let keys = [
+            (KeyCode::Key1, Act::Tool(Tool::Road)), (KeyCode::Key2, Act::Tool(Tool::Light)),
+            (KeyCode::Key3, Act::Tool(Tool::Median)), (KeyCode::Key4, Act::Tool(Tool::Police)),
+            (KeyCode::Tab, Act::Layer), (KeyCode::Space, Act::Speed),
+        ];
+        let idle_keys = [(KeyCode::Enter, Act::Start), (KeyCode::Right, Act::City(1)), (KeyCode::Left, Act::City(CITIES.len() - 1))];
+        if !menu {
+            acts.extend(if idle { &idle_keys[..] } else { &keys[..] }.iter().filter(|k| is_key_pressed(k.0)).map(|k| k.1));
         }
-        if is_key_pressed(KeyCode::Space) { speed = if speed == 1.0 { 3.0 } else { 1.0 } }
-        if is_key_pressed(KeyCode::Tab) { layer = (layer + 1) % LAYERS.len() }
-        if playing && !g.over() {
+        if is_key_pressed(KeyCode::O) { acts.push(Act::Menu) }
+        if is_mouse_button_pressed(MouseButton::Left) { held = over }
+        // Nhận khi nhả tay: trình duyệt chỉ cho mở toàn màn hình từ lúc đó.
+        if is_mouse_button_released(MouseButton::Left) && held.is_some() {
+            if held == over { acts.extend(over) }
+            held = None;
+        }
+        for act in acts {
+            let old = set.clone();
+            match act {
+                Act::Tool(t) => (tool, pin) = (t, None),
+                Act::Layer => layer = (layer + 1) % LAYERS.len(),
+                Act::Speed => speed = if speed == 1.0 { 3.0 } else { 1.0 },
+                Act::Menu => menu = !menu,
+                Act::Start => {
+                    g = Game::new(city, (get_time() * 1000.0) as u64);
+                    (playing, pin, hover) = (true, None, Vec2::splat(-S));
+                }
+                Act::City(by) => {
+                    city = (city + by) % CITIES.len();
+                    g = Game::new(city, 4);
+                    playing = false;
+                }
+                Act::Tune(by) => { if let Some(p) = pin { g.tune(p, by); } }
+                Act::Sfx(by) => set.sfx = ui::step(set.sfx, by),
+                Act::Hum(by) => set.hum = ui::step(set.hum, by),
+                Act::Tips => set.tips = !set.tips,
+                Act::Fullscreen => { store::fullscreen(true); }
+            }
+            if set != old {
+                set.save();
+                snd.play(&snd.build, set.sfx);
+            }
+        }
+
+        if playing && !g.over() && !menu {
             if st.demo() {
                 g.bot();
                 speed = 3.0;
@@ -52,22 +95,34 @@ async fn main() {
                 layer = (g.time / 12.0) as usize % LAYERS.len();
                 let lit = (0..g.sim.map.nodes.len()).map(|n| g.sim.map.pos(n) + vec2(8.0, 0.0)).find(|&p| g.light_at(p).is_some());
                 match (layer, lit, g.bot_plan()) {
-                    (0, Some(p), _) => (tool, mouse) = (Tool::Light, p),
-                    (_, _, Some(p)) => (tool, mouse) = p,
+                    (0, Some(p), _) => (tool, hover, pin) = (Tool::Light, p, Some(p)),
+                    (_, _, Some(p)) => ((tool, hover), pin) = (p, None),
                     _ => {}
                 }
-            } else if is_mouse_button_pressed(MouseButton::Left) {
-                match g.build(tool, mouse) {
-                    Ok(()) => snd.play(&snd.build),
-                    Err(e) => {
-                        g.note = (e.into(), 1.5);
-                        snd.play(&snd.deny);
+            } else if over.is_none() {
+                let before = g.aim(tool, hover);
+                hover = cam.unproject(st.mouse());
+                let aim = g.aim(tool, hover);
+                // Ngón tay không rê được như chuột: chạm lần đầu để xem tác dụng, chạm lại mới xây.
+                let sure = touches().is_empty() || aim.is_some() && aim == before;
+                if is_mouse_button_pressed(MouseButton::Left) && !idle {
+                    let lit = |g: &Game| Some(hover).filter(|&p| tool == Tool::Light && g.light_at(p).is_some());
+                    pin = lit(&g);
+                    if pin.is_none() && sure {
+                        match g.build(tool, hover) {
+                            Ok(()) => snd.play(&snd.build, set.sfx),
+                            Err(e) => {
+                                g.note = (e.into(), 1.5);
+                                snd.play(&snd.deny, set.sfx);
+                            }
+                        }
+                        pin = lit(&g);
                     }
                 }
             }
             if tool == Tool::Light {
                 let by = mouse_wheel().1 + is_key_pressed(KeyCode::E) as i32 as f32 - is_key_pressed(KeyCode::Q) as i32 as f32;
-                if by != 0.0 { g.tune(mouse, by.signum()); }
+                if by != 0.0 { g.tune(hover, by.signum()); }
             }
             let before = (g.accidents, rushing(&g));
             acc += get_frame_time().min(0.05) * speed;
@@ -75,19 +130,20 @@ async fn main() {
                 g.step();
                 acc -= DT;
             }
-            if g.accidents > before.0 { snd.play(&snd.crash) }
-            if rushing(&g) && !before.1 { snd.play(&snd.horn) }
+            if g.accidents > before.0 { snd.play(&snd.crash, set.sfx) }
+            if rushing(&g) && !before.1 { snd.play(&snd.horn, set.sfx) }
             if g.over() {
-                snd.play(&snd.over);
+                snd.play(&snd.over, set.sfx);
                 if g.trips > best[city] && !st.demo() {
                     best[city] = g.trips;
-                    score::save(&best);
+                    store::save(Name::Best, &best);
                 }
             }
         }
 
         if is_key_pressed(KeyCode::M) { snd.muted = !snd.muted }
-        snd.traffic(if playing && !g.over() { g.sim.agents.len() as f32 / MAX_CARS as f32 } else { 0.0 });
+        let crowd = if playing && !g.over() && !menu { g.sim.agents.len() as f32 / MAX_CARS as f32 } else { 0.0 };
+        snd.traffic(crowd * set.hum as f32 / 7.0);
 
         st.begin();
         let map = &g.sim.map;
@@ -105,30 +161,37 @@ async fn main() {
             let s = if t < 0.0 { format!("GIỜ CAO ĐIỂM đợt {}: mọi người đổ về vòng đỏ", g.wave()) } else { format!("Còn {t:.0} giây tới giờ cao điểm đợt {}", g.wave()) };
             st.tag(&s, st.w / 2.0, 36.0, 32, if t < 0.0 { RED2 } else { AMBER });
         }
-        plan(&st, &cam, &g, tool, mouse);
-        hud(&st, &g, tool, speed, layer);
-        if !playing {
+        // Đang bấm +/- thì vẫn giữ đèn đã chọn trên hình.
+        let shown = pin.filter(|_| over.is_some() || !touches().is_empty()).unwrap_or(hover);
+        plan(&st, &cam, &g, tool, shown, set.tips);
+        hud(&st, &g, speed);
+        // Bảng cài đặt che lên trên thì khỏi vẽ, kẻo chữ chồng chữ.
+        if menu {
+        } else if !playing {
             st.card("QUY HOẠCH PHỐ", &[
                 "Xe đông dần. Tai nạn và kẹt xe làm dân bức xúc.".into(),
                 "Đèn chặn tai nạn ngã tư, phân cách chặn đối đầu.".into(),
                 "CSGT giải tỏa nhanh. Đường mới chia bớt xe. Hai chuyến thu 1 triệu.".into(),
-                "Phím 1-4 chọn công trình, click để đặt.".into(),
-                "Chọn đèn, trỏ vào nhánh đường: lăn chuột hoặc Q/E chỉnh giây xanh.".into(),
+                "Chọn công trình rồi bấm vào phố để đặt. Màn cảm ứng: chạm hai lần.".into(),
+                "Bấm vào nhánh đường ở ngã tư có đèn để chỉnh giây xanh.".into(),
                 "Giờ cao điểm đợt sau đông hơn đợt trước, dân cũng nóng tính dần.".into(),
-                "TAB xem nguy cơ tai nạn, kẹt xe. SPACE tua nhanh x3. M tắt tiếng".into(),
+                "Phím tắt: 1-4, TAB, SPACE tua nhanh, Q/E chỉnh đèn, M tắt tiếng".into(),
                 format!("Điểm cao ở phố này: {} chuyến", best[city]),
-                "ENTER để nhận nhiệm sở, phím trái/phải đổi bản đồ".into(),
             ]);
-            let c = &CITIES[city];
-            st.tag(&format!("<-  {}/{} {}: {}  ->", city + 1, CITIES.len(), c.name, c.hint), st.w / 2.0, 122.0, 32, AMBER);
         } else if g.over() {
             st.card("DÂN HẾT CHỊU NỔI", &[
                 format!("{} chuyến xe tới nơi   (cao nhất: {})", g.trips, best[city]),
                 format!("{} vụ tai nạn", g.accidents),
                 format!("Trụ được {:.0} giây", g.time),
-                "ENTER để quy hoạch lại, phím trái/phải đổi bản đồ".into(),
             ]);
         }
+        if !menu && (!playing || g.over()) {
+            let c = &CITIES[city];
+            st.tag(&format!("{}/{} {}: {}", city + 1, CITIES.len(), c.name, c.hint), st.w / 2.0, 132.0, 32, AMBER);
+        }
+        // Dựng lại danh sách vì trạng thái có thể vừa đổi trong khung hình này.
+        let view = View { g: &g, playing, menu, tool, speed, layer, set: &set, green: green(&g, pin) };
+        ui::draw(&st, &view, &ui::buttons(&st, &view));
         st.end().await;
     }
 }
@@ -140,8 +203,6 @@ fn rushing(g: &Game) -> bool {
 fn conf() -> Conf {
     window("Quy Hoạch Phố")
 }
-
-const LAYERS: [&str; 3] = ["Thường", "Nguy cơ tai nạn", "Kẹt xe"];
 
 /// Xanh, vàng, đỏ theo mức v 0..1.
 fn ramp(v: f32) -> Color {
@@ -190,7 +251,7 @@ fn overlay(st: &Stage, cam: &Cam, g: &Game, layer: usize) {
 }
 
 /// Đường dự kiến (nét đứt) và ô đang nhắm tới, kèm tác dụng nếu xây ở đó.
-fn plan(st: &Stage, cam: &Cam, g: &Game, tool: Tool, mouse: Vec2) {
+fn plan(st: &Stage, cam: &Cam, g: &Game, tool: Tool, mouse: Vec2, tips: bool) {
     let map = &g.sim.map;
     let aim = g.aim(tool, mouse);
     let on_edge = matches!(tool, Tool::Road | Tool::Median);
@@ -219,7 +280,7 @@ fn plan(st: &Stage, cam: &Cam, g: &Game, tool: Tool, mouse: Vec2) {
             st.tag(&format!("{:.0}s", if horiz { x } else { y }), p.x, p.y + 5.0, 20, c);
         }
     }
-    if let Some(i) = aim {
+    if let Some(i) = aim.filter(|_| tips) {
         let at = if on_edge { map.mid(i) } else { map.pos(i) };
         let (p, s) = (cam.p(at, 0.0), g.effect(tool, i));
         // Sát mép trên thì đưa xuống dưới, kẻo đè lên thông báo.
@@ -229,7 +290,7 @@ fn plan(st: &Stage, cam: &Cam, g: &Game, tool: Tool, mouse: Vec2) {
     }
 }
 
-fn hud(st: &Stage, g: &Game, tool: Tool, speed: f32, layer: usize) {
+fn hud(st: &Stage, g: &Game, speed: f32) {
     panel(12.0, 12.0, 330.0, 84.0);
     st.text(&format!("Ngân sách {} triệu", g.budget), 24.0, 40.0, 32, AMBER);
     st.text(&format!("{} chuyến   {} xe trên đường", g.trips, g.sim.agents.len()), 24.0, 62.0, 20, CREAM);
@@ -238,16 +299,5 @@ fn hud(st: &Stage, g: &Game, tool: Tool, speed: f32, layer: usize) {
     panel(st.w - 182.0, 12.0, 170.0, 60.0);
     st.text(&format!("{}:{:02}  x{speed:.0}", s / 60, s % 60), st.w - 170.0, 38.0, 32, CREAM);
     st.text(&format!("{} vụ tai nạn", g.accidents), st.w - 170.0, 60.0, 20, CREAM);
-    panel(st.w - 242.0, 80.0, 230.0, 26.0);
-    st.text(&format!("TAB: {}", LAYERS[layer]), st.w - 230.0, 98.0, 20, if layer == 0 { CREAM } else { AMBER });
-    for (i, (t, name, cost)) in TOOLS.iter().enumerate() {
-        let x = 16.0 + i as f32 * 200.0;
-        let y = st.h - 62.0;
-        panel(x, y, 190.0, 50.0);
-        let on = *t == tool;
-        if on { draw_rectangle_lines(x, y, 190.0, 50.0, 4.0, AMBER) }
-        st.text(&format!("{} {name}", i + 1), x + 10.0, y + 22.0, 20, if on { AMBER } else { CREAM });
-        st.text(&format!("{cost} triệu"), x + 10.0, y + 42.0, 20, if g.budget >= *cost { LIME2 } else { RED2 });
-    }
     if g.note.1 > 0.0 { st.tag(&g.note.0, st.w / 2.0, 130.0, 32, RED2) }
 }
