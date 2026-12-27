@@ -1,0 +1,3 @@
+# Các hàm JS (WebGL, âm thanh, điểm cao) do trang web cung cấp lúc chạy.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--allow-undefined"]

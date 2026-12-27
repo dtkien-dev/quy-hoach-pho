@@ -111,9 +111,8 @@ async fn main() {
             st.card("QUY HOẠCH PHỐ", &[
                 "Xe đông dần. Tai nạn và kẹt xe làm dân bức xúc.".into(),
                 "Đèn chặn tai nạn ngã tư, phân cách chặn đối đầu.".into(),
-                "CSGT giải tỏa nhanh. Đường mới chia bớt xe.".into(),
+                "CSGT giải tỏa nhanh. Đường mới chia bớt xe. Hai chuyến thu 1 triệu.".into(),
                 "Phím 1-4 chọn công trình, click để đặt.".into(),
-                "Mỗi hai chuyến xe tới nơi thu về 1 triệu.".into(),
                 "Chọn đèn, trỏ vào nhánh đường: lăn chuột hoặc Q/E chỉnh giây xanh.".into(),
                 "Giờ cao điểm đợt sau đông hơn đợt trước, dân cũng nóng tính dần.".into(),
                 "TAB xem nguy cơ tai nạn, kẹt xe. SPACE tua nhanh x3. M tắt tiếng".into(),

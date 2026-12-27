@@ -72,6 +72,7 @@ pub struct Sounds {
     pub horn: Sound,
     pub over: Sound,
     hum: Sound,
+    hum_volume: f32,
     pub muted: bool,
 }
 
@@ -85,6 +86,7 @@ impl Sounds {
             horn: load(horn()).await,
             over: load(notes(&[440.0, 392.0, 330.0, 220.0], 0.25)).await,
             hum: load(hum()).await,
+            hum_volume: 0.0,
             muted: false,
         };
         if !SILENT { play_sound(&s.hum, PlaySoundParams { looped: true, volume: 0.0 }) }
@@ -96,8 +98,11 @@ impl Sounds {
     }
 
     /// Tiếng xe nền to dần theo mức đông 0..1.
-    pub fn traffic(&self, level: f32) {
-        if !SILENT { set_sound_volume(&self.hum, if self.muted { 0.0 } else { level * 0.5 }) }
+    pub fn traffic(&mut self, level: f32) {
+        // Nấc 1/50 để không gửi lệnh cho luồng âm thanh ở mọi khung hình.
+        let v = if self.muted { 0.0 } else { (level * 25.0).round() / 50.0 };
+        if !SILENT && v != self.hum_volume { set_sound_volume(&self.hum, v) }
+        self.hum_volume = v;
     }
 }
 
