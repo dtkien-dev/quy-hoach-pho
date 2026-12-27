@@ -4,8 +4,10 @@ use pho::sim::*;
 
 pub const DT: f32 = 1.0 / 60.0;
 const MAX_CARS: usize = 420;
-/// Xe chờ lâu hơn ngần này giây là đang kẹt.
-const STUCK: f32 = 12.0;
+/// Một đợt giờ cao điểm: bao lâu một đợt, báo trước lúc nào, bắt đầu lúc nào.
+const WAVE: f32 = 75.0;
+const WARN: f32 = 35.0;
+const RUSH: f32 = 45.0;
 /// Số khúc trên mỗi chiều của một cạnh trong bản đồ nhiệt.
 pub const BINS: usize = 6;
 /// Trọng số mẫu mới mỗi giây khi làm mượt nguy cơ và bản đồ nhiệt.
@@ -41,6 +43,8 @@ pub struct Game {
     risk: Vec<f32>,
     /// Số xe đang ì, đã làm mượt: [(cạnh * 2 + chiều ngược) * BINS + khúc].
     pub heat: Vec<f32>,
+    /// Ngã tư mà đợt cao điểm này đổ về.
+    hub: usize,
     spawn_in: f32,
     roll_in: f32,
 }
@@ -54,7 +58,7 @@ impl Game {
             map.edges[e].open = false;
         }
         let (risk, heat) = (vec![0.0; map.nodes.len() + map.edges.len()], vec![0.0; map.edges.len() * 2 * BINS]);
-        Game { risk, heat, sim: Sim::new(map, seed), budget: 150, trips: 0, jam: 0.0, time: 0.0, note: (String::new(), 0.0), accidents: 0, scenes: vec![], spawn_in: 0.0, roll_in: 1.0 }
+        Game { risk, heat, hub: 0, sim: Sim::new(map, seed), budget: 150, trips: 0, jam: 0.0, time: 0.0, note: (String::new(), 0.0), accidents: 0, scenes: vec![], spawn_in: 0.0, roll_in: 1.0 }
     }
 
     pub fn over(&self) -> bool {
@@ -64,6 +68,36 @@ impl Game {
     /// Số chuyến xe mới mỗi giây; tăng dần theo thời gian.
     pub fn demand(&self) -> f32 {
         2.0 + self.time * 0.035
+    }
+
+    /// Đợt cao điểm thứ mấy, kể từ 1.
+    pub fn wave(&self) -> u32 {
+        (self.time / WAVE) as u32 + 1
+    }
+
+    /// Điểm nóng và số giây còn lại trước khi cao điểm bắt đầu (âm: đang cao điểm).
+    pub fn rush(&self) -> Option<(usize, f32)> {
+        let t = self.time % WAVE;
+        (t >= WARN).then_some((self.hub, RUSH - t))
+    }
+
+    /// Xe chờ lâu hơn ngần này giây là đang kẹt; dân ngày càng thiếu kiên nhẫn.
+    pub fn patience(&self) -> f32 {
+        12.0 / (1.0 + self.time / 300.0)
+    }
+
+    /// Chỉnh giây xanh của đèn gần p, cho trục đường mà p đang nằm trên. Trả về false nếu ở đó không có đèn.
+    pub fn tune(&mut self, p: Vec2, by: f32) -> bool {
+        let Some((n, along_x)) = self.light_at(p) else { return false };
+        self.sim.map.nodes[n].control.tune(along_x, by, self.sim.time);
+        true
+    }
+
+    /// Đèn gần p và trục (x hay không) mà p đang chỉ vào.
+    pub fn light_at(&self, p: Vec2) -> Option<(usize, bool)> {
+        let n = self.aim(Tool::Light, p)?;
+        let q = (p - self.sim.map.pos(n)).abs();
+        matches!(self.sim.map.nodes[n].control, Control::Timed { .. }).then_some((n, q.x >= q.y))
     }
 
     /// Đối tượng mà công cụ nhắm tới tại điểm p: chỉ số nút hoặc cạnh.
@@ -104,7 +138,7 @@ impl Game {
             Tool::Road => map.edges[i].open = true,
             Tool::Median => map.edges[i].median = true,
             // Lệch pha theo vị trí để hai ngã tư kề nhau không cùng đỏ.
-            Tool::Light => map.nodes[i].control = Control::Timed((i % map.nx + i / map.nx) as f32 * 7.0),
+            Tool::Light => map.nodes[i].control = Control::timed((i % map.nx + i / map.nx) as f32 * 7.0),
             Tool::Police => map.nodes[i].police = true,
         }
         // Công trình có tác dụng ngay, đừng để số hiển thị giảm từ từ.
@@ -117,7 +151,13 @@ impl Game {
     }
 
     pub fn step(&mut self) {
+        let calm = self.rush().is_none();
         self.time += DT;
+        if calm && self.rush().is_some() {
+            let map = &self.sim.map;
+            let open: Vec<usize> = (0..map.nodes.len()).filter(|&n| map.linked(n)).collect();
+            self.hub = open[self.sim.pick(open.len())];
+        }
         self.note.1 = (self.note.1 - DT).max(0.0);
         self.spawn_in -= DT;
         if self.spawn_in <= 0.0 && self.sim.agents.len() < MAX_CARS {
@@ -125,7 +165,12 @@ impl Game {
             let es: Vec<usize> = self.sim.map.open_edges().collect();
             let (mut a, mut b) = self.sim.map.ends(es[self.sim.pick(es.len())]);
             if self.sim.pick(2) == 0 { (a, b) = (b, a) }
-            let dest = self.sim.pick(self.sim.map.nodes.len());
+            // Mỗi đợt cao điểm lại có nhiều người cùng đổ về một chỗ hơn.
+            let crowd = (0.25 + self.wave() as f32 * 0.05).min(0.8);
+            let dest = match self.rush() {
+                Some((hub, t)) if t < 0.0 && self.sim.rand(0.0, 1.0) < crowd => hub,
+                _ => self.sim.pick(self.sim.map.nodes.len()),
+            };
             if dest != a && dest != b {
                 let s = self.sim.rand(12.0, 30.0);
                 self.sim.spawn(a, b, s, Some(dest));
@@ -226,7 +271,7 @@ impl Game {
                     None => "Nối hai khu chưa thông nhau".into(),
                 }
             }
-            Tool::Light if map.nodes[i].control != Control::None => "Đã có đèn: không còn tai nạn cắt ngang".into(),
+            Tool::Light if map.nodes[i].control != Control::None => "Lăn chuột hoặc Q/E: chỉnh giây xanh của trục đang trỏ".into(),
             Tool::Light => format!("Nguy cơ tai nạn {}%/phút -> 0%", pct(self.node_risk(i))),
             Tool::Median if !map.edges[i].open => "Chưa có đường ở đây".into(),
             Tool::Median if map.edges[i].median => "Đã phân cách: không còn đối đầu".into(),
@@ -237,7 +282,7 @@ impl Game {
     }
 
     pub fn stuck(&self) -> usize {
-        self.sim.agents.iter().filter(|a| a.wait > STUCK).count()
+        self.sim.agents.iter().filter(|a| a.wait > self.patience()).count()
     }
 
     /// Bot đặt đèn ở ngã tư đông nhất, rồi dải phân cách ở đoạn đông nhất; dùng để test và chụp ảnh.
@@ -303,12 +348,42 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_city_still_gets_harder_until_it_falls() {
+        // Phố đã xây đủ ở phút đầu thì êm, còn ở phút thứ mười thì sập.
+        let finished = |start: f32, secs: f32, seed: u64| {
+            let mut g = Game::new(seed);
+            g.budget = 1_000_000;
+            while g.bot_plan().is_some() { g.bot() }
+            g.time = start;
+            while !g.over() && g.time < start + secs { g.step() }
+            println!("xây đủ từ {start}s: tới {:.0}s, kẹt {:.2}", g.time, g.jam);
+            g
+        };
+        std::thread::scope(|s| {
+            for seed in [4, 5, 6] {
+                s.spawn(move || assert!(finished(0.0, 200.0, seed).jam < 0.1));
+                s.spawn(move || assert!(finished(600.0, 300.0, seed).over()));
+            }
+        });
+    }
+
+    #[test]
+    fn tuning_only_works_on_an_existing_light() {
+        let mut g = Game::new(1);
+        let p = g.sim.map.pos(5) + vec2(8.0, 1.0);
+        assert!(!g.tune(p, 1.0));
+        g.build(Tool::Light, p).unwrap();
+        assert!(g.tune(p, 1.0));
+        assert!(matches!(g.sim.map.nodes[5].control, Control::Timed { x, y, .. } if x == 10.0 && y == 9.0));
+    }
+
+    #[test]
     fn investing_in_the_city_beats_doing_nothing() {
         std::thread::scope(|s| {
             for seed in [4, 5, 6] {
                 s.spawn(move || {
-                    let built = s.spawn(move || play(true, 450.0, seed));
-                    let idle = play(false, 450.0, seed);
+                    let built = s.spawn(move || play(true, 400.0, seed));
+                    let idle = play(false, 333.0, seed);
                     let built = built.join().unwrap();
                     assert!(idle.over(), "không làm gì mà phố vẫn ổn");
                     assert!(built.time > idle.time * 1.2, "xây dựng không giúp được gì");

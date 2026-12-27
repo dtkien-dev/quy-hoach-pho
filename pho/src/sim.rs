@@ -39,10 +39,30 @@ pub enum Go {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Control {
     None,
-    /// Đèn tự động, lệch pha theo giây.
-    Timed(f32),
+    /// Đèn tự động: lệch pha `off`, xanh trục x rồi trục y (giây), xen giữa là ALL_RED.
+    Timed { off: f32, x: f32, y: f32 },
     /// Người điều khiển.
     Hand(Go),
+}
+
+/// Cả ngã tư cùng đỏ giữa hai lượt xanh.
+const ALL_RED: f32 = 2.0;
+
+impl Control {
+    pub fn timed(off: f32) -> Self {
+        Control::Timed { off, x: 9.0, y: 9.0 }
+    }
+
+    /// Thêm bớt `by` giây xanh cho trục x hoặc y tại thời điểm t, giữ nguyên lượt đang chạy.
+    pub fn tune(&mut self, along_x: bool, by: f32, t: f32) {
+        let Control::Timed { off, x, y } = self else { return };
+        let q = (t + *off).rem_euclid(*x + *y + 2.0 * ALL_RED);
+        let (green, end) = if along_x { let e = *x; (x, e) } else { let e = *x + ALL_RED + *y; (y, e) };
+        let old = *green;
+        *green = (old + by).clamp(3.0, 30.0);
+        // Lượt đã qua dài ra hay ngắn lại thì dời pha theo, kẻo đèn nhảy đột ngột.
+        *off = q - t + if q >= end { *green - old } else { 0.0 };
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -167,10 +187,10 @@ impl Map {
         match self.nodes[n].control {
             Control::None => Go::Free,
             Control::Hand(g) => g,
-            Control::Timed(off) => match (t + off).rem_euclid(22.0) {
-                x if x < 9.0 => Go::X,
-                x if x < 11.0 => Go::Stop,
-                x if x < 20.0 => Go::Y,
+            Control::Timed { off, x, y } => match (t + off).rem_euclid(x + y + 2.0 * ALL_RED) {
+                q if q < x => Go::X,
+                q if q < x + ALL_RED => Go::Stop,
+                q if q < x + ALL_RED + y => Go::Y,
                 _ => Go::Stop,
             },
         }
@@ -596,7 +616,7 @@ mod tests {
 
     #[test]
     fn traffic_flows_through_a_junction_without_jamming_or_overlapping() {
-        for c in [Control::None, Control::Timed(0.0)] {
+        for c in [Control::None, Control::timed(0.0)] {
             let mut sim = cross(c);
             let (passed, pen, wait) = run(&mut sim, 120.0, 30);
             println!("{c:?}: qua {passed}, chồng {pen:.2} m, chờ {wait:.1}s, còn {}", sim.agents.len());
@@ -624,6 +644,42 @@ mod tests {
         };
         assert!(climbs(false) > 0);
         assert_eq!(climbs(true), 0);
+    }
+
+    #[test]
+    fn longer_green_moves_more_traffic_on_a_busy_axis() {
+        let flow = |by: f32| {
+            let mut sim = cross(Control::timed(0.0));
+            sim.map.nodes[4].control.tune(true, by, 0.0);
+            sim.map.nodes[4].control.tune(false, -by, 0.0);
+            let mut passed = 0;
+            for t in 0..60 * 90 {
+                if t % 20 == 0 { sim.spawn([3, 5][t / 20 % 2], 4, 1.0, None); }
+                sim.step(1.0 / 60.0);
+                sim.agents.retain(|a| {
+                    let out = a.from == 4 && a.bike.pos.distance(vec2(S, S)) > 40.0;
+                    passed += out as usize;
+                    !out
+                });
+            }
+            passed
+        };
+        let (even, tuned) = (flow(0.0), flow(5.0));
+        assert!(tuned as f32 > even as f32 * 1.1, "chia đều {even}, ưu tiên trục đông {tuned}");
+    }
+
+    #[test]
+    fn tuning_a_light_never_flips_the_current_phase() {
+        for t in 0..22 {
+            for along_x in [true, false] {
+                let mut map = Map::grid(1, 1);
+                let t = t as f32 + 0.5;
+                map.nodes[0].control = Control::timed(5.0);
+                let before = map.go(0, t);
+                map.nodes[0].control.tune(along_x, 4.0, t);
+                assert_eq!(map.go(0, t), before, "t={t} trục x: {along_x}");
+            }
+        }
     }
 
     #[test]

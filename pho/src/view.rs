@@ -248,7 +248,7 @@ pub fn world(cam: &Cam, sim: &Sim, mut objs: Vec<Obj>) {
     scenery(cam, &sim.map, &mut objs);
     for (n, node) in sim.map.nodes.iter().enumerate() {
         let c = sim.map.pos(n);
-        if !matches!(node.control, Control::Timed(_)) || !cam.sees(c, 14.0) { continue }
+        if !matches!(node.control, Control::Timed { .. }) || !cam.sees(c, 14.0) { continue }
         for m in sim.map.neighbors(n) {
             let d = (c - sim.map.pos(m)) / S;
             let col = if sim.map.may_go(n, d, sim.time) { LIME2 } else { RED2 };

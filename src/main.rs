@@ -9,6 +9,12 @@ async fn main() {
     let mut st = Stage::new(1280, 720);
     let mut g = Game::new(4);
     let mut playing = st.demo();
+    // PHO_SKIP=giây: bot chơi trước ngần ấy giây rồi mới hiện hình, để chụp cảnh cuối ván.
+    let skip = std::env::var("PHO_SKIP").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    while playing && g.time < skip && !g.over() {
+        g.bot();
+        g.step();
+    }
     let (mut acc, mut best, mut tool, mut speed, mut layer) = (0.0, 0, Tool::Road, 1.0, 0);
     loop {
         if is_key_pressed(KeyCode::Enter) && (!playing || g.over()) {
@@ -27,10 +33,19 @@ async fn main() {
                 g.bot();
                 speed = 3.0;
                 // Lần lượt trình diễn các lớp bản đồ và chỉ vào chỗ bot sắp xây.
-                layer = (get_time() / 4.0) as usize % LAYERS.len();
-                if let Some(p) = g.bot_plan() { (tool, mouse) = p }
+                layer = (g.time / 12.0) as usize % LAYERS.len();
+                let lit = (0..g.sim.map.nodes.len()).map(|n| g.sim.map.pos(n) + vec2(8.0, 0.0)).find(|&p| g.light_at(p).is_some());
+                match (layer, lit, g.bot_plan()) {
+                    (0, Some(p), _) => (tool, mouse) = (Tool::Light, p),
+                    (_, _, Some(p)) => (tool, mouse) = p,
+                    _ => {}
+                }
             } else if is_mouse_button_pressed(MouseButton::Left) {
                 if let Err(e) = g.build(tool, mouse) { g.note = (e.into(), 1.5) }
+            }
+            if tool == Tool::Light {
+                let by = mouse_wheel().1 + is_key_pressed(KeyCode::E) as i32 as f32 - is_key_pressed(KeyCode::Q) as i32 as f32;
+                if by != 0.0 { g.tune(mouse, by.signum()); }
             }
             acc += get_frame_time().min(0.05) * speed;
             while acc >= DT {
@@ -50,6 +65,12 @@ async fn main() {
             let p = cam.p(at, 4.0);
             st.tag("TAI NẠN", p.x, p.y, 20, RED2);
         }
+        if let Some((hub, t)) = g.rush().filter(|_| playing) {
+            // Nhấp nháy khi báo trước, sáng hẳn khi cao điểm.
+            if t < 0.0 || g.time % 1.0 < 0.6 { cam.ring(g.sim.map.pos(hub), 13.0, RED2) }
+            let s = if t < 0.0 { format!("GIỜ CAO ĐIỂM đợt {}: mọi người đổ về vòng đỏ", g.wave()) } else { format!("Còn {t:.0} giây tới giờ cao điểm đợt {}", g.wave()) };
+            st.tag(&s, st.w / 2.0, 36.0, 32, if t < 0.0 { RED2 } else { AMBER });
+        }
         plan(&st, &cam, &g, tool, mouse);
         hud(&st, &g, tool, speed, layer);
         if !playing {
@@ -59,7 +80,8 @@ async fn main() {
                 "CSGT giải tỏa nhanh. Đường mới chia bớt xe.".into(),
                 "Phím 1-4 chọn công trình, click để đặt.".into(),
                 "Mỗi hai chuyến xe tới nơi thu về 1 triệu.".into(),
-                "Vạch dừng xanh/đỏ là đèn tín hiệu.".into(),
+                "Chọn đèn, trỏ vào nhánh đường: lăn chuột hoặc Q/E chỉnh giây xanh.".into(),
+                "Giờ cao điểm đợt sau đông hơn đợt trước, dân cũng nóng tính dần.".into(),
                 "TAB xem nguy cơ tai nạn, kẹt xe. SPACE tua nhanh x3".into(),
                 "ENTER để nhận nhiệm sở".into(),
             ]);
@@ -146,11 +168,22 @@ fn plan(st: &Stage, cam: &Cam, g: &Game, tool: Tool, mouse: Vec2) {
         }
     }
     if let (false, Some(n)) = (on_edge, aim) { cam.ring(map.pos(n), 9.0, AMBER) }
+    if let (Tool::Light, Some((n, along_x))) = (tool, g.light_at(mouse)) {
+        let Control::Timed { x, y, .. } = map.nodes[n].control else { return };
+        for m in map.neighbors(n) {
+            let d = (map.pos(m) - map.pos(n)) / S;
+            let horiz = d.x != 0.0;
+            let c = if horiz == along_x { AMBER } else { CREAM };
+            cam.strip(map.pos(n), d, (HW + 3.0, 16.0), (-HW, HW), fade(c, 0.4));
+            let p = cam.p(map.pos(n) + d * 13.0, 0.0);
+            st.tag(&format!("{:.0}s", if horiz { x } else { y }), p.x, p.y + 5.0, 20, c);
+        }
+    }
     if let Some(i) = aim {
         let at = if on_edge { map.mid(i) } else { map.pos(i) };
         let (p, s) = (cam.p(at, 0.0), g.effect(tool, i));
         let half = st.width(&s, 20) / 2.0 + 8.0;
-        st.tag(&s, p.x.clamp(half, st.w - half), p.y - 28.0, 20, AMBER);
+        st.tag(&s, p.x.clamp(half, st.w - half), p.y - if on_edge { 28.0 } else { 56.0 }, 20, AMBER);
     }
 }
 
