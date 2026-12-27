@@ -9,22 +9,26 @@ async fn main() {
     let mut st = Stage::new(1280, 720);
     let mut g = Game::new(4);
     let mut playing = st.demo();
-    let (mut acc, mut best, mut tool, mut speed) = (0.0, 0, Tool::Road, 1.0);
+    let (mut acc, mut best, mut tool, mut speed, mut layer) = (0.0, 0, Tool::Road, 1.0, 0);
     loop {
         if is_key_pressed(KeyCode::Enter) && (!playing || g.over()) {
             g = Game::new((get_time() * 1000.0) as u64);
             playing = true;
         }
         let cam = Cam::new(&st, vec2(1.5, 1.0) * S, 4.4);
-        let mouse = cam.unproject(st.mouse());
+        let mut mouse = cam.unproject(st.mouse());
         for (key, t) in [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4].into_iter().zip(TOOLS) {
             if is_key_pressed(key) { tool = t.0 }
         }
         if is_key_pressed(KeyCode::Space) { speed = if speed == 1.0 { 3.0 } else { 1.0 } }
+        if is_key_pressed(KeyCode::Tab) { layer = (layer + 1) % LAYERS.len() }
         if playing && !g.over() {
             if st.demo() {
                 g.bot();
                 speed = 3.0;
+                // Lần lượt trình diễn các lớp bản đồ và chỉ vào chỗ bot sắp xây.
+                layer = (get_time() / 4.0) as usize % LAYERS.len();
+                if let Some(p) = g.bot_plan() { (tool, mouse) = p }
             } else if is_mouse_button_pressed(MouseButton::Left) {
                 if let Err(e) = g.build(tool, mouse) { g.note = (e.into(), 1.5) }
             }
@@ -40,13 +44,14 @@ async fn main() {
         let map = &g.sim.map;
         let cops = (0..map.nodes.len()).filter(|&n| map.nodes[n].police).map(|n| Obj::Cop(map.pos(n) + (HW + 1.5), Vec2::X)).collect();
         world(&cam, &g.sim, cops);
+        overlay(&st, &cam, &g, layer);
         for &(at, _) in &g.scenes {
             cam.ring(at, 4.0, RED2);
             let p = cam.p(at, 4.0);
             st.tag("TAI NẠN", p.x, p.y, 20, RED2);
         }
-        plan(&cam, &g, tool, mouse);
-        hud(&st, &g, tool, speed);
+        plan(&st, &cam, &g, tool, mouse);
+        hud(&st, &g, tool, speed, layer);
         if !playing {
             st.card("QUY HOẠCH PHỐ", &[
                 "Xe đông dần. Tai nạn và kẹt xe làm dân bức xúc.".into(),
@@ -55,7 +60,7 @@ async fn main() {
                 "Phím 1-4 chọn công trình, click để đặt.".into(),
                 "Mỗi hai chuyến xe tới nơi thu về 1 triệu.".into(),
                 "Vạch dừng xanh/đỏ là đèn tín hiệu.".into(),
-                "SPACE tua nhanh x3".into(),
+                "TAB xem nguy cơ tai nạn, kẹt xe. SPACE tua nhanh x3".into(),
                 "ENTER để nhận nhiệm sở".into(),
             ]);
         } else if g.over() {
@@ -74,8 +79,56 @@ fn conf() -> Conf {
     window("Quy Hoạch Phố")
 }
 
-/// Đường dự kiến (nét đứt) và ô đang nhắm tới.
-fn plan(cam: &Cam, g: &Game, tool: Tool, mouse: Vec2) {
+const LAYERS: [&str; 3] = ["Thường", "Nguy cơ tai nạn", "Kẹt xe"];
+
+/// Xanh, vàng, đỏ theo mức v 0..1.
+fn ramp(v: f32) -> Color {
+    let v = v.clamp(0.0, 1.0);
+    let (a, b, t) = if v < 0.5 { (LIME2, AMBER, v * 2.0) } else { (AMBER, RED2, v * 2.0 - 1.0) };
+    Color::from_vec(a.to_vec().lerp(b.to_vec(), t))
+}
+
+/// Màu phủ: chỗ an toàn gần như trong suốt để còn thấy xe.
+fn veil(v: f32) -> Color {
+    fade(ramp(v), 0.15 + 0.65 * v.clamp(0.0, 1.0))
+}
+
+/// Lớp bản đồ phủ lên phố: nguy cơ tai nạn mỗi phút, hoặc bản đồ nhiệt kẹt xe theo từng chiều đường.
+fn overlay(st: &Stage, cam: &Cam, g: &Game, layer: usize) {
+    let map = &g.sim.map;
+    let pct = |v: f32, at: Vec2| {
+        if v < 0.01 { return }
+        let p = cam.p(at, 0.0);
+        st.tag(&format!("{:.0}%", v * 100.0), p.x, p.y + 5.0, 20, ramp(v * 2.0));
+    };
+    for e in map.open_edges() {
+        let (a, b) = map.ends(e);
+        let (o, d) = (map.pos(a), (map.pos(b) - map.pos(a)) / S);
+        if layer == 1 {
+            let v = g.edge_risk(e);
+            cam.strip(o, d, (HW, S - HW), (-HW, HW), veil(v * 2.0));
+            pct(v, map.mid(e));
+        } else if layer == 2 {
+            let len = (S - 2.0 * HW) / BINS as f32;
+            for i in 0..BINS * 2 {
+                let (back, bin) = (i / BINS, i % BINS);
+                let v = g.heat[(e * 2 + back) * BINS + bin] / 4.0;
+                let s = HW + len * if back == 1 { BINS - 1 - bin } else { bin } as f32;
+                cam.strip(o, d, (s, s + len), if back == 1 { (-HW, -0.3) } else { (0.3, HW) }, veil(v));
+            }
+        }
+    }
+    if layer == 1 {
+        for n in (0..map.nodes.len()).filter(|&n| map.linked(n)) {
+            let (c, v) = (map.pos(n), g.node_risk(n));
+            cam.flat(c - HW, c + HW, 0.0, veil(v * 2.0));
+            pct(v, c);
+        }
+    }
+}
+
+/// Đường dự kiến (nét đứt) và ô đang nhắm tới, kèm tác dụng nếu xây ở đó.
+fn plan(st: &Stage, cam: &Cam, g: &Game, tool: Tool, mouse: Vec2) {
     let map = &g.sim.map;
     let aim = g.aim(tool, mouse);
     let on_edge = matches!(tool, Tool::Road | Tool::Median);
@@ -93,9 +146,15 @@ fn plan(cam: &Cam, g: &Game, tool: Tool, mouse: Vec2) {
         }
     }
     if let (false, Some(n)) = (on_edge, aim) { cam.ring(map.pos(n), 9.0, AMBER) }
+    if let Some(i) = aim {
+        let at = if on_edge { map.mid(i) } else { map.pos(i) };
+        let (p, s) = (cam.p(at, 0.0), g.effect(tool, i));
+        let half = st.width(&s, 20) / 2.0 + 8.0;
+        st.tag(&s, p.x.clamp(half, st.w - half), p.y - 28.0, 20, AMBER);
+    }
 }
 
-fn hud(st: &Stage, g: &Game, tool: Tool, speed: f32) {
+fn hud(st: &Stage, g: &Game, tool: Tool, speed: f32, layer: usize) {
     panel(12.0, 12.0, 330.0, 84.0);
     st.text(&format!("Ngân sách {} triệu", g.budget), 24.0, 40.0, 32, AMBER);
     st.text(&format!("{} chuyến   {} xe trên đường", g.trips, g.sim.agents.len()), 24.0, 62.0, 20, CREAM);
@@ -104,6 +163,8 @@ fn hud(st: &Stage, g: &Game, tool: Tool, speed: f32) {
     panel(st.w - 182.0, 12.0, 170.0, 60.0);
     st.text(&format!("{}:{:02}  x{speed:.0}", s / 60, s % 60), st.w - 170.0, 38.0, 32, CREAM);
     st.text(&format!("{} vụ tai nạn", g.accidents), st.w - 170.0, 60.0, 20, CREAM);
+    panel(st.w - 242.0, 80.0, 230.0, 26.0);
+    st.text(&format!("TAB: {}", LAYERS[layer]), st.w - 230.0, 98.0, 20, if layer == 0 { CREAM } else { AMBER });
     for (i, (t, name, cost)) in TOOLS.iter().enumerate() {
         let x = 16.0 + i as f32 * 200.0;
         let y = st.h - 62.0;

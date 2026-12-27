@@ -92,6 +92,12 @@ impl Map {
         if e < n { (e, e + 1) } else { (e - n, e - n + self.nx) }
     }
 
+    /// Điểm giữa của cạnh e.
+    pub fn mid(&self, e: usize) -> Vec2 {
+        let (a, b) = self.ends(e);
+        (self.pos(a) + self.pos(b)) / 2.0
+    }
+
     /// Cạnh có nằm trong lưới không (kể cả khi chưa mở).
     pub fn valid(&self, e: usize) -> bool {
         let n = self.nx * self.ny;
@@ -178,6 +184,16 @@ impl Map {
             Go::X => d.x.abs() > 0.5,
             Go::Y => d.y.abs() > 0.5,
         }
+    }
+
+    /// Số đoạn đường ít nhất giữa hai ngã tư theo các đường đang mở.
+    pub fn hops(&self, mut from: usize, dest: usize) -> Option<usize> {
+        let mut n = 0;
+        while from != dest {
+            from = self.next_hop(from, dest, &[])?;
+            n += 1;
+        }
+        Some(n)
     }
 
     /// Bước kế tiếp trên đường ngắn nhất, `load` là số xe trên từng cạnh.
@@ -470,6 +486,8 @@ impl Sim {
                     if rel.dot(right(d)) < 0.3 && along > HW && along < S - HW {
                         cost += if map.edges[map.edge(a.from, a.to)].median { 20.0 } else { 2.2 - a.nerve };
                     }
+                    // Va chạm chỉ cộng thêm điểm phạt: đã thua thì khỏi xét từng xe.
+                    if cost >= best.0 { continue }
                     let mut ttc = horizon;
                     for o in &near {
                         ttc = ttc.min(time_to_hit(me.pos, dir, vel, o, squeeze));
@@ -614,6 +632,7 @@ mod tests {
         let e = map.edge(0, 1);
         map.edges[e].open = false;
         assert_eq!(map.next_hop(0, 2, &[]), Some(3));
+        assert_eq!(map.hops(0, 1), Some(3));
         assert_eq!(map.zone(vec2(25.0, 0.0)), Zone::Block);
         assert_eq!(map.zone(vec2(75.0, 2.0)), Zone::Road);
         assert_eq!(map.zone(vec2(75.0, 7.0)), Zone::Walk);

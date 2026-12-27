@@ -6,6 +6,10 @@ pub const DT: f32 = 1.0 / 60.0;
 const MAX_CARS: usize = 420;
 /// Xe chờ lâu hơn ngần này giây là đang kẹt.
 const STUCK: f32 = 12.0;
+/// Số khúc trên mỗi chiều của một cạnh trong bản đồ nhiệt.
+pub const BINS: usize = 6;
+/// Trọng số mẫu mới mỗi giây khi làm mượt nguy cơ và bản đồ nhiệt.
+const SMOOTH: f32 = 0.12;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool {
@@ -33,6 +37,10 @@ pub struct Game {
     pub accidents: u32,
     /// Chỗ vừa có tai nạn và số giây còn hiện dấu.
     pub scenes: Vec<(Vec2, f32)>,
+    /// Nguy cơ tai nạn mỗi giây đã làm mượt: các ngã tư rồi các cạnh.
+    risk: Vec<f32>,
+    /// Số xe đang ì, đã làm mượt: [(cạnh * 2 + chiều ngược) * BINS + khúc].
+    pub heat: Vec<f32>,
     spawn_in: f32,
     roll_in: f32,
 }
@@ -45,7 +53,8 @@ impl Game {
             let e = map.edge(a, b);
             map.edges[e].open = false;
         }
-        Game { sim: Sim::new(map, seed), budget: 150, trips: 0, jam: 0.0, time: 0.0, note: (String::new(), 0.0), accidents: 0, scenes: vec![], spawn_in: 0.0, roll_in: 1.0 }
+        let (risk, heat) = (vec![0.0; map.nodes.len() + map.edges.len()], vec![0.0; map.edges.len() * 2 * BINS]);
+        Game { risk, heat, sim: Sim::new(map, seed), budget: 150, trips: 0, jam: 0.0, time: 0.0, note: (String::new(), 0.0), accidents: 0, scenes: vec![], spawn_in: 0.0, roll_in: 1.0 }
     }
 
     pub fn over(&self) -> bool {
@@ -67,8 +76,7 @@ impl Game {
             }
             Tool::Road | Tool::Median => (0..map.edges.len())
                 .filter(|&e| map.valid(e))
-                .map(|e| { let (a, b) = map.ends(e); (e, (map.pos(a) + map.pos(b)) / 2.0) })
-                .map(|(e, m)| (e, m.distance(p)))
+                .map(|e| (e, map.mid(e).distance(p)))
                 .filter(|x| x.1 < 18.0)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|x| x.0),
@@ -99,6 +107,12 @@ impl Game {
             Tool::Light => map.nodes[i].control = Control::Timed((i % map.nx + i / map.nx) as f32 * 7.0),
             Tool::Police => map.nodes[i].police = true,
         }
+        // Công trình có tác dụng ngay, đừng để số hiển thị giảm từ từ.
+        match tool {
+            Tool::Light => self.risk[i] = 0.0,
+            Tool::Median => self.risk[map.nodes.len() + i] = 0.0,
+            _ => {}
+        }
         Ok(())
     }
 
@@ -128,6 +142,7 @@ impl Game {
         if self.roll_in <= 0.0 {
             self.roll_in = 1.0;
             self.roll_accidents();
+            self.sample_heat();
         }
         self.scenes.iter_mut().for_each(|s| s.1 -= DT);
         self.scenes.retain(|s| s.1 > 0.0);
@@ -135,27 +150,38 @@ impl Game {
         self.jam = (self.jam + ((stuck - 0.12) * 0.12).max(-0.003) * DT).clamp(0.0, 1.0);
     }
 
-    /// Mỗi giây: ngã tư không đèn và đường không dải phân cách có thể xảy ra tai nạn,
-    /// càng nhiều xe đang chạy ngược hướng nhau càng dễ.
-    fn roll_accidents(&mut self) {
+    /// Xác suất tai nạn mỗi giây, từng ngã tư rồi từng cạnh: ngã tư không đèn và đường không
+    /// dải phân cách, càng nhiều xe đang chạy cắt hoặc ngược hướng nhau càng dễ.
+    fn risk_now(&self) -> Vec<f32> {
         let map = &self.sim.map;
-        let mut hits = vec![];
-        for n in (0..map.nodes.len()).filter(|&n| map.nodes[n].control == Control::None) {
-            let c = map.pos(n);
+        let nodes = (0..map.nodes.len()).map(|n| {
+            if map.nodes[n].control != Control::None { return 0.0 }
             let near = |horiz: bool| self.sim.agents.iter().filter(|a| {
                 let d = a.bike.dir().abs();
-                a.bike.pos.distance(c) < HW + 3.0 && (d.x > d.y) == horiz
+                a.bike.pos.distance(map.pos(n)) < HW + 3.0 && (d.x > d.y) == horiz
             }).count();
-            hits.push((c, 0.004 * (near(true) * near(false)) as f32, map.nodes[n].police));
-        }
-        for e in map.open_edges().filter(|&e| !map.edges[e].median) {
+            0.004 * (near(true) * near(false)) as f32
+        });
+        let edges = (0..map.edges.len()).map(|e| {
+            if !map.edges[e].open || map.edges[e].median { return 0.0 }
             let (a, b) = map.ends(e);
             let on = |from: usize, to: usize| self.sim.agents.iter().filter(|x| (x.from, x.to) == (from, to) && x.bike.speed > 2.0).count();
-            let police = map.nodes[a].police || map.nodes[b].police;
-            hits.push(((map.pos(a) + map.pos(b)) / 2.0, 0.0001 * (on(a, b) * on(b, a)) as f32, police));
-        }
-        for (at, risk, police) in hits {
-            if self.sim.rand(0.0, 1.0) > risk { continue }
+            0.0001 * (on(a, b) * on(b, a)) as f32
+        });
+        nodes.chain(edges).collect()
+    }
+
+    fn roll_accidents(&mut self) {
+        for (i, risk) in self.risk_now().into_iter().enumerate() {
+            self.risk[i] += (risk - self.risk[i]) * SMOOTH;
+            if risk == 0.0 || self.sim.rand(0.0, 1.0) > risk { continue }
+            let map = &self.sim.map;
+            let (at, police) = if i < map.nodes.len() {
+                (map.pos(i), map.nodes[i].police)
+            } else {
+                let (a, b) = map.ends(i - map.nodes.len());
+                (map.mid(i - map.nodes.len()), map.nodes[a].police || map.nodes[b].police)
+            };
             // Có CSGT gần đó thì hiện trường được giải tỏa nhanh, dân bớt bức xúc.
             let (clear, anger) = if police { (3.0, 0.02) } else { (9.0, 0.05) };
             self.accidents += 1;
@@ -165,12 +191,57 @@ impl Game {
         }
     }
 
+    /// Cộng dồn số xe đang ì trên từng khúc đường, tách theo chiều đi.
+    fn sample_heat(&mut self) {
+        let mut now = vec![0.0; self.heat.len()];
+        let map = &self.sim.map;
+        for a in &self.sim.agents {
+            let along = a.bike.pos.distance(map.pos(a.from)) / S;
+            let bin = ((along * BINS as f32) as usize).min(BINS - 1);
+            let side = (a.from > a.to) as usize;
+            now[(map.edge(a.from, a.to) * 2 + side) * BINS + bin] += (1.0 - a.bike.speed / a.vmax).max(0.0);
+        }
+        for (h, n) in self.heat.iter_mut().zip(now) { *h += (n - *h) * SMOOTH }
+    }
+
+    /// Nguy cơ tai nạn trong một phút tới (0..1) của ngã tư n.
+    pub fn node_risk(&self, n: usize) -> f32 {
+        1.0 - (1.0 - self.risk[n]).powi(60)
+    }
+    /// Như trên, cho cạnh e.
+    pub fn edge_risk(&self, e: usize) -> f32 {
+        self.node_risk(self.sim.map.nodes.len() + e)
+    }
+
+    /// Công trình `tool` làm được gì ở nút hoặc cạnh i, để người chơi cân nhắc trước khi đặt.
+    pub fn effect(&self, tool: Tool, i: usize) -> String {
+        let map = &self.sim.map;
+        let pct = |r: f32| (r * 100.0).round();
+        match tool {
+            Tool::Road if map.edges[i].open => "Đường đã mở".into(),
+            Tool::Road => {
+                let (a, b) = map.ends(i);
+                match map.hops(a, b) {
+                    Some(n) => format!("Đi vòng {n} đoạn -> đi thẳng 1 đoạn"),
+                    None => "Nối hai khu chưa thông nhau".into(),
+                }
+            }
+            Tool::Light if map.nodes[i].control != Control::None => "Đã có đèn: không còn tai nạn cắt ngang".into(),
+            Tool::Light => format!("Nguy cơ tai nạn {}%/phút -> 0%", pct(self.node_risk(i))),
+            Tool::Median if !map.edges[i].open => "Chưa có đường ở đây".into(),
+            Tool::Median if map.edges[i].median => "Đã phân cách: không còn đối đầu".into(),
+            Tool::Median => format!("Nguy cơ đối đầu {}%/phút -> 0%", pct(self.edge_risk(i))),
+            Tool::Police if map.nodes[i].police => "Đã có CSGT: giải tỏa 3 giây, cấm leo lề".into(),
+            Tool::Police => "Giải tỏa tai nạn 9 -> 3 giây, bức xúc 5% -> 2%, cấm leo lề".into(),
+        }
+    }
+
     pub fn stuck(&self) -> usize {
         self.sim.agents.iter().filter(|a| a.wait > STUCK).count()
     }
 
     /// Bot đặt đèn ở ngã tư đông nhất, rồi dải phân cách ở đoạn đông nhất; dùng để test và chụp ảnh.
-    pub fn bot(&mut self) {
+    pub fn bot_plan(&self) -> Option<(Tool, Vec2)> {
         let map = &self.sim.map;
         let cars = |f: &dyn Fn(&Agent) -> bool| self.sim.agents.iter().filter(|a| f(a)).count();
         let node = (0..map.nodes.len())
@@ -179,12 +250,14 @@ impl Game {
         let edge = map.open_edges()
             .filter(|&e| !map.edges[e].median)
             .max_by_key(|&e| cars(&|a| map.edge(a.from, a.to) == e));
-        let (tool, p) = match (node, edge) {
-            (Some(n), _) => (Tool::Light, map.pos(n)),
-            (_, Some(e)) => { let (a, b) = map.ends(e); (Tool::Median, (map.pos(a) + map.pos(b)) / 2.0) }
-            _ => return,
-        };
-        let _ = self.build(tool, p);
+        match (node, edge) {
+            (Some(n), _) => Some((Tool::Light, map.pos(n))),
+            (_, Some(e)) => Some((Tool::Median, map.mid(e))),
+            _ => None,
+        }
+    }
+    pub fn bot(&mut self) {
+        if let Some((tool, p)) = self.bot_plan() { let _ = self.build(tool, p); }
     }
 }
 
@@ -205,6 +278,20 @@ mod tests {
         assert_eq!(g.budget, 30);
     }
 
+    #[test]
+    fn a_light_clears_the_risk_shown_at_its_junction() {
+        let mut g = Game::new(1);
+        while g.time < 60.0 { g.step() }
+        let n = (0..g.sim.map.nodes.len()).max_by(|&a, &b| g.node_risk(a).total_cmp(&g.node_risk(b))).unwrap();
+        assert!(g.node_risk(n) > 0.0);
+        assert!(g.heat.iter().sum::<f32>() > 0.0);
+        g.build(Tool::Light, g.sim.map.pos(n)).unwrap();
+        for _ in 0..600 {
+            assert_eq!(g.node_risk(n), 0.0);
+            g.step();
+        }
+    }
+
     fn play(build: bool, secs: f32, seed: u64) -> Game {
         let mut g = Game::new(seed);
         while !g.over() && g.time < secs {
@@ -220,8 +307,9 @@ mod tests {
         std::thread::scope(|s| {
             for seed in [4, 5, 6] {
                 s.spawn(move || {
+                    let built = s.spawn(move || play(true, 450.0, seed));
                     let idle = play(false, 450.0, seed);
-                    let built = play(true, 450.0, seed);
+                    let built = built.join().unwrap();
                     assert!(idle.over(), "không làm gì mà phố vẫn ổn");
                     assert!(built.time > idle.time * 1.2, "xây dựng không giúp được gì");
                 });
