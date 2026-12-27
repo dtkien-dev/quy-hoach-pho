@@ -7,10 +7,12 @@ use pho::view::*;
 #[macroquad::main(conf)]
 async fn main() {
     let mut st = Stage::new(1280, 720);
-    let mut g = Game::new(4);
-    let mut playing = st.demo();
-    // PHO_SKIP=giây: bot chơi trước ngần ấy giây rồi mới hiện hình, để chụp cảnh cuối ván.
+    // PHO_MAP=1..3 chọn bản đồ lúc mở game.
+    let mut city = std::env::var("PHO_MAP").ok().and_then(|s| s.parse::<usize>().ok()).filter(|n| (1..=CITIES.len()).contains(n)).map_or(0, |n| n - 1);
+    let mut g = Game::new(city, 4);
+    // PHO_SKIP=giây: bot chơi trước ngần ấy giây rồi mới hiện hình, để chụp cảnh cuối ván; số âm: ở lại màn hình đầu.
     let skip = std::env::var("PHO_SKIP").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    let mut playing = st.demo() && skip >= 0.0;
     while playing && g.time < skip && !g.over() {
         g.bot();
         g.step();
@@ -18,10 +20,20 @@ async fn main() {
     let (mut acc, mut best, mut tool, mut speed, mut layer) = (0.0, 0, Tool::Road, 1.0, 0);
     loop {
         if is_key_pressed(KeyCode::Enter) && (!playing || g.over()) {
-            g = Game::new((get_time() * 1000.0) as u64);
+            g = Game::new(city, (get_time() * 1000.0) as u64);
             playing = true;
         }
-        let cam = Cam::new(&st, vec2(1.5, 1.0) * S, 4.4);
+        if !playing || g.over() {
+            let by = is_key_pressed(KeyCode::Right) as usize + is_key_pressed(KeyCode::Left) as usize * (CITIES.len() - 1);
+            if by > 0 {
+                city = (city + by) % CITIES.len();
+                g = Game::new(city, 4);
+                playing = false;
+            }
+        }
+        // Thu phóng sao cho cả lưới vừa khung hình.
+        let size = vec2(g.sim.map.nx as f32, g.sim.map.ny as f32) - 1.0;
+        let cam = Cam::new(&st, size / 2.0 * S, 22.0 / (size.x + size.y));
         let mut mouse = cam.unproject(st.mouse());
         for (key, t) in [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4].into_iter().zip(TOOLS) {
             if is_key_pressed(key) { tool = t.0 }
@@ -83,14 +95,16 @@ async fn main() {
                 "Chọn đèn, trỏ vào nhánh đường: lăn chuột hoặc Q/E chỉnh giây xanh.".into(),
                 "Giờ cao điểm đợt sau đông hơn đợt trước, dân cũng nóng tính dần.".into(),
                 "TAB xem nguy cơ tai nạn, kẹt xe. SPACE tua nhanh x3".into(),
-                "ENTER để nhận nhiệm sở".into(),
+                "ENTER để nhận nhiệm sở, phím trái/phải đổi bản đồ".into(),
             ]);
+            let c = &CITIES[city];
+            st.tag(&format!("<-  {}/{} {}: {}  ->", city + 1, CITIES.len(), c.name, c.hint), st.w / 2.0, 122.0, 32, AMBER);
         } else if g.over() {
             st.card("DÂN HẾT CHỊU NỔI", &[
                 format!("{} chuyến xe tới nơi   (cao nhất: {best})", g.trips),
                 format!("{} vụ tai nạn", g.accidents),
                 format!("Trụ được {:.0} giây", g.time),
-                "ENTER để quy hoạch lại".into(),
+                "ENTER để quy hoạch lại, phím trái/phải đổi bản đồ".into(),
             ]);
         }
         st.end().await;
@@ -182,8 +196,10 @@ fn plan(st: &Stage, cam: &Cam, g: &Game, tool: Tool, mouse: Vec2) {
     if let Some(i) = aim {
         let at = if on_edge { map.mid(i) } else { map.pos(i) };
         let (p, s) = (cam.p(at, 0.0), g.effect(tool, i));
+        // Sát mép trên thì đưa xuống dưới, kẻo đè lên thông báo.
+        let y = if p.y < 120.0 { p.y + 56.0 } else if on_edge { p.y - 28.0 } else { p.y - 56.0 };
         let half = st.width(&s, 20) / 2.0 + 8.0;
-        st.tag(&s, p.x.clamp(half, st.w - half), p.y - if on_edge { 28.0 } else { 56.0 }, 20, AMBER);
+        st.tag(&s, p.x.clamp(half, st.w - half), y, 20, AMBER);
     }
 }
 

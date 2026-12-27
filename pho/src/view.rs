@@ -45,6 +45,10 @@ impl Stage {
         rt.texture.set_filter(FilterMode::Nearest);
         let mut font = load_ttf_font_from_bytes(include_bytes!("../assets/VT323-Regular.ttf")).expect("phông VT323");
         font.set_filter(FilterMode::Nearest);
+        // Nạp sẵn chữ: atlas mà lớn lên giữa khung hình thì chữ đã vẽ trước đó bị vỡ.
+        let viet = "ăâđêôơưàằầèềìòồờùừỳáắấéếíóốớúứýảẳẩẻểỉỏổởủửỷãẵẫẽễĩõỗỡũữỹạặậẹệịọộợụựỵ";
+        let chars: Vec<char> = (' '..='~').chain(viet.chars()).chain(viet.to_uppercase().chars()).collect();
+        for size in [20, 32, 64] { font.populate_font_cache(&chars, size) }
         let demo = std::env::var("PHO_DEMO").ok().and_then(|s| {
             let (t, p) = s.split_once(':')?;
             Some((t.parse().ok()?, p.to_string()))
@@ -78,8 +82,9 @@ impl Stage {
             dest_size: Some(vec2(self.w, self.h) * s),
             ..Default::default()
         });
-        if let Some((t, path)) = &self.demo {
-            if get_time() as f32 > *t {
+        if let Some((t, path)) = &mut self.demo {
+            *t -= get_frame_time().min(0.1);
+            if *t < 0.0 {
                 // Chụp đúng thứ người chơi thấy trên cửa sổ.
                 unsafe { get_internal_gl().flush() };
                 get_screen_data().export_png(path);
@@ -284,6 +289,20 @@ fn ground(cam: &Cam, sim: &Sim) {
         .map(|n| (n, map.pos(n)))
         .collect();
     let w = HW + SW;
+    if let Some(x) = map.canal_x() {
+        let (y0, y1) = (-3.0 * S, (map.ny as f32 + 2.0) * S);
+        let band = |l: f32, r: f32, c: Color| cam.flat(vec2(x + l, y0), vec2(x + r, y1), 0.0, c);
+        band(-CANAL - 1.2, CANAL + 1.2, rgb(0xb5aca0));
+        band(-CANAL, CANAL, rgb(0x2f6673));
+        // Bờ kè đổ bóng xuống nước, rồi gợn sóng trôi chậm theo dòng.
+        band(-CANAL, -CANAL + 1.5, rgb(0x24505c));
+        for i in 0..((y1 - y0) / 4.0) as i32 {
+            let h = hash(i, 7, 3);
+            let y = y0 + (i as f32 * 4.0 + sim.time * 0.8).rem_euclid(y1 - y0);
+            let l = (h % 160) as f32 / 10.0 - 8.0;
+            cam.flat(vec2(x + l, y), vec2(x + l + 0.4, y + 2.0 + (h >> 8 & 3) as f32), 0.0, rgb(0x5b97a0));
+        }
+    }
     for &(_, o, d) in &edges { cam.strip(o, d, (0.0, S), (-w, w), walk) }
     for &(_, c) in &nodes { cam.flat(c - w, c + w, 0.0, walk) }
     if fine {
@@ -374,7 +393,8 @@ fn scenery(cam: &Cam, map: &Map, out: &mut Vec<Obj>) {
                 let h = hash(e as i32, i, side as i32);
                 let at = |s: f32, l: f32| o + d * s + right(d) * side * (HW + l);
                 let s = 11.0 + i as f32 * 7.0;
-                if !cam.sees(at(s, 0.0), 10.0) { continue }
+                let wet = map.canal_x().map_or(false, |x| (at(s, 0.0).x - x).abs() < CANAL + 2.0);
+                if wet || !cam.sees(at(s, 0.0), 10.0) { continue }
                 match h % 8 {
                     0..=3 => out.push(Obj::Tree(at(s, 0.8), h)),
                     4 => out.push(Obj::Post(at(s, 0.7))),
@@ -406,6 +426,7 @@ fn scenery(cam: &Cam, map: &Map, out: &mut Vec<Obj>) {
     for i in -1..map.nx as i32 {
         for j in -1..map.ny as i32 {
             if !(open(i, j, true) || open(i, j + 1, true) || open(i, j, false) || open(i + 1, j, false)) { continue }
+            if i >= 0 && map.canal == Some(i as usize) { continue }
             let park = hash(i, j, 99) % 6 == 0;
             for lx in 0..4 {
                 for ly in 0..4 {

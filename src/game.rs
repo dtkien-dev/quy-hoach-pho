@@ -28,6 +28,26 @@ pub const TOOLS: [(Tool, &str, i32); 4] = [
     (Tool::Police, "Chốt CSGT", 50),
 ];
 
+pub struct City {
+    pub name: &'static str,
+    pub hint: &'static str,
+    nx: usize,
+    ny: usize,
+    canal: Option<usize>,
+    /// Các đoạn đường chưa mở lúc đầu, để người chơi tự nối.
+    closed: &'static [(usize, usize)],
+    budget: i32,
+}
+
+pub const CITIES: [City; 3] = [
+    City { name: "Phố Cũ", hint: "Lưới phố nhỏ, thiếu vài đoạn nối", nx: 4, ny: 3, canal: None, closed: &[(1, 5), (6, 10), (4, 5), (2, 3)], budget: 150 },
+    City { name: "Bờ Kênh", hint: "Cả hai bờ dồn qua một cây cầu", nx: 5, ny: 3, canal: Some(1), closed: &[(1, 2), (11, 12), (3, 8), (12, 13)], budget: 150 },
+    City {
+        name: "Đô Thị Mới", hint: "Có vành đai, ruột còn trống", nx: 4, ny: 4, canal: None,
+        closed: &[(2, 6), (4, 5), (5, 6), (5, 9), (6, 10), (9, 10), (9, 13), (10, 11)], budget: 250,
+    },
+];
+
 pub struct Game {
     pub sim: Sim,
     pub budget: i32,
@@ -50,15 +70,16 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(seed: u64) -> Self {
-        let mut map = Map::grid(4, 3);
-        // Phố ban đầu thiếu vài đoạn đường để người chơi tự nối.
-        for (a, b) in [(1, 5), (6, 10), (4, 5), (2, 3)] {
+    pub fn new(city: usize, seed: u64) -> Self {
+        let c = &CITIES[city];
+        let mut map = Map::grid(c.nx, c.ny);
+        map.canal = c.canal;
+        for &(a, b) in c.closed {
             let e = map.edge(a, b);
             map.edges[e].open = false;
         }
         let (risk, heat) = (vec![0.0; map.nodes.len() + map.edges.len()], vec![0.0; map.edges.len() * 2 * BINS]);
-        Game { risk, heat, hub: 0, sim: Sim::new(map, seed), budget: 150, trips: 0, jam: 0.0, time: 0.0, note: (String::new(), 0.0), accidents: 0, scenes: vec![], spawn_in: 0.0, roll_in: 1.0 }
+        Game { risk, heat, hub: 0, sim: Sim::new(map, seed), budget: c.budget, trips: 0, jam: 0.0, time: 0.0, note: (String::new(), 0.0), accidents: 0, scenes: vec![], spawn_in: 0.0, roll_in: 1.0 }
     }
 
     pub fn over(&self) -> bool {
@@ -312,7 +333,7 @@ mod tests {
 
     #[test]
     fn building_charges_once_and_rejects_invalid_spots() {
-        let mut g = Game::new(1);
+        let mut g = Game::new(0, 1);
         let mid = (g.sim.map.pos(1) + g.sim.map.pos(5)) / 2.0;
         assert!(g.build(Tool::Median, mid).is_err(), "chưa có đường");
         assert_eq!(g.budget, 150);
@@ -325,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_light_clears_the_risk_shown_at_its_junction() {
-        let mut g = Game::new(1);
+        let mut g = Game::new(0, 1);
         while g.time < 60.0 { g.step() }
         let n = (0..g.sim.map.nodes.len()).max_by(|&a, &b| g.node_risk(a).total_cmp(&g.node_risk(b))).unwrap();
         assert!(g.node_risk(n) > 0.0);
@@ -337,39 +358,47 @@ mod tests {
         }
     }
 
-    fn play(build: bool, secs: f32, seed: u64) -> Game {
-        let mut g = Game::new(seed);
+    fn play(city: usize, build: bool, secs: f32, seed: u64) -> Game {
+        let mut g = Game::new(city, seed);
         while !g.over() && g.time < secs {
             if build { g.bot() }
             g.step();
         }
-        println!("xe {} kẹt {} tai nạn {} xây={build}: {:.0}s, {} chuyến, kẹt {:.2}, ngân sách {}", g.sim.agents.len(), g.stuck(), g.accidents, g.time, g.trips, g.jam, g.budget);
+        println!("{} xe {} kẹt {} tai nạn {} xây={build}: {:.0}s, {} chuyến, kẹt {:.2}, ngân sách {}", CITIES[city].name, g.sim.agents.len(), g.stuck(), g.accidents, g.time, g.trips, g.jam, g.budget);
         g
     }
 
     #[test]
     fn a_finished_city_still_gets_harder_until_it_falls() {
         // Phố đã xây đủ ở phút đầu thì êm, còn ở phút thứ mười thì sập.
-        let finished = |start: f32, secs: f32, seed: u64| {
-            let mut g = Game::new(seed);
+        let finished = |start: f32, secs: f32, city: usize| {
+            let mut g = Game::new(city, 4);
             g.budget = 1_000_000;
             while g.bot_plan().is_some() { g.bot() }
             g.time = start;
             while !g.over() && g.time < start + secs { g.step() }
-            println!("xây đủ từ {start}s: tới {:.0}s, kẹt {:.2}", g.time, g.jam);
+            println!("{} xây đủ từ {start}s: tới {:.0}s, kẹt {:.2}", CITIES[city].name, g.time, g.jam);
             g
         };
         std::thread::scope(|s| {
-            for seed in [4, 5, 6] {
-                s.spawn(move || assert!(finished(0.0, 200.0, seed).jam < 0.1));
-                s.spawn(move || assert!(finished(600.0, 300.0, seed).over()));
+            for city in 0..CITIES.len() {
+                s.spawn(move || assert!(finished(0.0, 200.0, city).jam < 0.1));
+                s.spawn(move || assert!(finished(600.0, 300.0, city).over()));
             }
         });
     }
 
     #[test]
+    fn every_city_starts_connected() {
+        for (i, c) in CITIES.iter().enumerate() {
+            let map = Game::new(i, 1).sim.map;
+            for n in 0..map.nodes.len() { assert!(map.hops(0, n).is_some(), "{}: không tới được ngã tư {n}", c.name) }
+        }
+    }
+
+    #[test]
     fn tuning_only_works_on_an_existing_light() {
-        let mut g = Game::new(1);
+        let mut g = Game::new(0, 1);
         let p = g.sim.map.pos(5) + vec2(8.0, 1.0);
         assert!(!g.tune(p, 1.0));
         g.build(Tool::Light, p).unwrap();
@@ -380,10 +409,10 @@ mod tests {
     #[test]
     fn investing_in_the_city_beats_doing_nothing() {
         std::thread::scope(|s| {
-            for seed in [4, 5, 6] {
+            for (city, seed) in [(0, 4), (0, 5), (0, 6), (1, 4), (2, 4)] {
                 s.spawn(move || {
-                    let built = s.spawn(move || play(true, 400.0, seed));
-                    let idle = play(false, 333.0, seed);
+                    let built = s.spawn(move || play(city, true, 400.0, seed));
+                    let idle = play(city, false, 333.0, seed);
                     let built = built.join().unwrap();
                     assert!(idle.over(), "không làm gì mà phố vẫn ổn");
                     assert!(built.time > idle.time * 1.2, "xây dựng không giúp được gì");

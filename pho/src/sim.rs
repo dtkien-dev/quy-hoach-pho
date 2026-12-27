@@ -83,7 +83,12 @@ pub struct Map {
     pub nodes: Vec<Node>,
     /// nx*ny cạnh ngang (sang phải), rồi nx*ny cạnh dọc (xuống dưới).
     pub edges: Vec<Edge>,
+    /// Kênh chảy dọc trục y, giữa cột này và cột kế tiếp; đường băng qua thành cầu.
+    pub canal: Option<usize>,
 }
+
+/// Nửa bề rộng mặt kênh.
+pub const CANAL: f32 = 11.0;
 
 impl Map {
     pub fn grid(nx: usize, ny: usize) -> Self {
@@ -94,7 +99,7 @@ impl Map {
                 edges[nx * ny + j * nx + i].open = j + 1 < ny;
             }
         }
-        Map { nx, ny, nodes: vec![Node { control: Control::None, police: false }; nx * ny], edges }
+        Map { nx, ny, nodes: vec![Node { control: Control::None, police: false }; nx * ny], edges, canal: None }
     }
 
     pub fn pos(&self, n: usize) -> Vec2 {
@@ -110,6 +115,11 @@ impl Map {
     pub fn ends(&self, e: usize) -> (usize, usize) {
         let n = self.nx * self.ny;
         if e < n { (e, e + 1) } else { (e - n, e - n + self.nx) }
+    }
+
+    /// Hoành độ giữa dòng kênh.
+    pub fn canal_x(&self) -> Option<f32> {
+        self.canal.map(|c| (c as f32 + 0.5) * S)
     }
 
     /// Điểm giữa của cạnh e.
