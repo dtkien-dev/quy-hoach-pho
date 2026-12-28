@@ -21,7 +21,7 @@ Mọi thao tác đều có nút trên màn hình, chơi được bằng chuột 
 | TAB | đổi lớp bản đồ: thường, nguy cơ tai nạn, kẹt xe |
 | Trái/phải, ENTER | đổi bản đồ, bắt đầu |
 | SPACE, M | tua nhanh x3, tắt tiếng |
-| O | cài đặt (game tạm dừng): âm lượng hiệu ứng, âm lượng xe nền, gợi ý tác dụng, toàn màn hình (chỉ trên web) |
+| O | tạm dừng: chơi lại, về màn đầu; cài đặt âm lượng hiệu ứng, âm lượng xe nền, gợi ý tác dụng, toàn màn hình (chỉ trên web) |
 
 Chụp ảnh khi bot tự chơi (10 giây rồi thoát): `PHO_DEMO=10:shot.png cargo run --release`.
 Thêm `PHO_MAP=1..3` để chọn bản đồ, `PHO_SKIP=giây` để bot chơi trước ngần ấy giây (số âm: chụp màn hình đầu).
@@ -50,6 +50,7 @@ Phông VT323 theo giấy phép OFL (`pho/assets/OFL.txt`).
 
 - Nhu cầu đi lại tăng dần, thuế theo chuyến xe, bốn loại công trình, tai nạn ở ngã tư không đèn
   và đường không dải phân cách, CSGT giải tỏa nhanh, thua khi mức bức xúc đầy.
+- Mở đường làm dân nguôi ngay 10% bức xúc và có sẵn dải phân cách. Màn thua cho biết dân bức xúc vì đâu.
 - Trỏ vào chỗ sắp xây để xem tác dụng; lớp nguy cơ tai nạn mỗi phút và bản đồ nhiệt kẹt xe theo từng chiều.
 - Giờ cao điểm mỗi 75 giây dồn xe về một ngã tư, đợt sau đông hơn đợt trước; dân thiếu kiên nhẫn dần
   nên phố xây đủ rồi vẫn khó lên, phải chỉnh chu kỳ đèn.

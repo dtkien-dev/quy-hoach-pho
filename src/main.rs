@@ -27,6 +27,8 @@ async fn main() {
     let mut set = Settings::load();
     let mut snd = sound::Sounds::new().await;
     let mut menu = false;
+    // Điểm cao mới chưa ghi xuống, và lần ghi gần nhất.
+    let (mut fresh, mut saved) = (false, 0.0);
     // Chỗ đang trỏ trên phố, đèn đã bấm chọn, và nút đang được nhấn giữ.
     let (mut hover, mut pin, mut held) = (Vec2::ZERO, None, None);
     loop {
@@ -68,12 +70,12 @@ async fn main() {
                 Act::Menu => menu = !menu,
                 Act::Start => {
                     g = Game::new(city, (get_time() * 1000.0) as u64);
-                    (playing, pin, hover) = (true, None, Vec2::splat(-S));
+                    (playing, menu, pin, hover) = (true, false, None, Vec2::splat(-S));
                 }
                 Act::City(by) => {
                     city = (city + by) % CITIES.len();
                     g = Game::new(city, 4);
-                    playing = false;
+                    (playing, menu, pin) = (false, false, None);
                 }
                 Act::Tune(by) => { if let Some(p) = pin { g.tune(p, by); } }
                 Act::Sfx(by) => set.sfx = ui::step(set.sfx, by),
@@ -132,13 +134,13 @@ async fn main() {
             }
             if g.accidents > before.0 { snd.play(&snd.crash, set.sfx) }
             if rushing(&g) && !before.1 { snd.play(&snd.horn, set.sfx) }
-            if g.over() {
-                snd.play(&snd.over, set.sfx);
-                if g.trips > best[city] && !st.demo() {
-                    best[city] = g.trips;
-                    store::save(Name::Best, &best);
-                }
-            }
+            if g.over() { snd.play(&snd.over, set.sfx) }
+            if g.trips > best[city] && !st.demo() { (best[city], fresh) = (g.trips, true) }
+        }
+        // Ghi cả khi đang chơi, để đóng trang hay bỏ ván giữa chừng không mất điểm cao.
+        if fresh && (menu || g.over() || get_time() - saved > 5.0) {
+            store::save(Name::Best, &best);
+            (fresh, saved) = (false, get_time());
         }
 
         if is_key_pressed(KeyCode::M) { snd.muted = !snd.muted }
@@ -170,8 +172,8 @@ async fn main() {
         } else if !playing {
             st.card("QUY HOẠCH PHỐ", &[
                 "Xe đông dần. Tai nạn và kẹt xe làm dân bức xúc.".into(),
-                "Đèn chặn tai nạn ngã tư, phân cách chặn đối đầu.".into(),
-                "CSGT giải tỏa nhanh. Đường mới chia bớt xe. Hai chuyến thu 1 triệu.".into(),
+                "Đèn chặn tai nạn ngã tư, phân cách chặn đối đầu, CSGT dọn nhanh.".into(),
+                "Mở đường chia bớt xe, dân nguôi ngay 10%. Hai chuyến thu 1 triệu.".into(),
                 "Chọn công trình rồi bấm vào phố để đặt. Màn cảm ứng: chạm hai lần.".into(),
                 "Bấm vào nhánh đường ở ngã tư có đèn để chỉnh giây xanh.".into(),
                 "Giờ cao điểm đợt sau đông hơn đợt trước, dân cũng nóng tính dần.".into(),
@@ -179,10 +181,13 @@ async fn main() {
                 format!("Điểm cao ở phố này: {} chuyến", best[city]),
             ]);
         } else if g.over() {
+            let [why, tip] = g.verdict();
             st.card("DÂN HẾT CHỊU NỔI", &[
                 format!("{} chuyến xe tới nơi   (cao nhất: {})", g.trips, best[city]),
                 format!("{} vụ tai nạn", g.accidents),
                 format!("Trụ được {:.0} giây", g.time),
+                why,
+                tip,
             ]);
         }
         if !menu && (!playing || g.over()) {
@@ -294,7 +299,8 @@ fn hud(st: &Stage, g: &Game, speed: f32) {
     panel(12.0, 12.0, 330.0, 84.0);
     st.text(&format!("Ngân sách {} triệu", g.budget), 24.0, 40.0, 32, AMBER);
     st.text(&format!("{} chuyến   {} xe trên đường", g.trips, g.sim.agents.len()), 24.0, 62.0, 20, CREAM);
-    bar(24.0, 74.0, 306.0, 10.0, g.jam, if g.jam < 0.5 { LIME2 } else if g.jam < 0.8 { AMBER } else { RED2 });
+    st.text(&format!("Bức xúc {:.0}%", g.jam * 100.0), 24.0, 84.0, 20, CREAM);
+    bar(134.0, 74.0, 196.0, 10.0, g.jam, if g.jam < 0.5 { LIME2 } else if g.jam < 0.8 { AMBER } else { RED2 });
     let s = g.time as i32;
     panel(st.w - 182.0, 12.0, 170.0, 60.0);
     st.text(&format!("{}:{:02}  x{speed:.0}", s / 60, s % 60), st.w - 170.0, 38.0, 32, CREAM);

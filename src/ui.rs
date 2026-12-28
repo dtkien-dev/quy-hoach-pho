@@ -11,7 +11,7 @@ pub enum Act {
     Speed,
     Menu,
     Start,
-    /// Cộng thêm vào chỉ số bản đồ.
+    /// Về màn đầu, cộng thêm vào chỉ số bản đồ.
     City(usize),
     /// Thêm bớt giây xanh của đèn đang chọn.
     Tune(f32),
@@ -45,6 +45,13 @@ pub struct View<'a> {
     pub green: Option<f32>,
 }
 
+impl View<'_> {
+    /// Ván đang diễn ra.
+    fn live(&self) -> bool {
+        self.playing && !self.g.over()
+    }
+}
+
 const MENU: Rect = Rect { x: 300.0, y: 130.0, w: 680.0, h: 440.0 };
 fn row(i: usize) -> f32 {
     MENU.y + 90.0 + i as f32 * 64.0
@@ -63,11 +70,18 @@ pub fn buttons(st: &Stage, v: &View) -> Vec<Button> {
         if let Some(on) = fullscreen(false) {
             out.push(b(MENU.x + 380.0, row(3), 264.0, 52.0, Act::Fullscreen, state(on), on));
         }
-        out.push(b(st.w / 2.0 - 130.0, MENU.y + MENU.h - 68.0, 260.0, 54.0, Act::Menu, "Xong (O)".into(), true));
+        let y = MENU.y + MENU.h - 68.0;
+        if v.live() {
+            out.push(b(MENU.x + 36.0, y, 196.0, 54.0, Act::City(0), "Về màn đầu".into(), false));
+            out.push(b(MENU.x + 242.0, y, 196.0, 54.0, Act::Start, "Chơi lại".into(), false));
+            out.push(b(MENU.x + 448.0, y, 196.0, 54.0, Act::Menu, "Chơi tiếp (O)".into(), true));
+        } else {
+            out.push(b(st.w / 2.0 - 130.0, y, 260.0, 54.0, Act::Menu, "Xong (O)".into(), true));
+        }
         return out;
     }
-    out.push(b(st.w - 124.0, 134.0, 112.0, 48.0, Act::Menu, "Cài đặt (O)".into(), false));
-    if !v.playing || v.g.over() {
+    out.push(b(st.w - 124.0, 134.0, 112.0, 48.0, Act::Menu, if v.live() { "Dừng (O)" } else { "Cài đặt (O)" }.into(), false));
+    if !v.live() {
         out.push(b(238.0, 100.0, 72.0, 50.0, Act::City(CITIES.len() - 1), "<".into(), false));
         out.push(b(st.w - 310.0, 100.0, 72.0, 50.0, Act::City(1), ">".into(), false));
         out.push(b(st.w / 2.0 - 180.0, 584.0, 360.0, 56.0, Act::Start, if v.playing { "CHƠI LẠI (ENTER)" } else { "BẮT ĐẦU (ENTER)" }.into(), true));
@@ -91,7 +105,7 @@ pub fn draw(st: &Stage, v: &View, list: &[Button]) {
     if v.menu {
         draw_rectangle(0.0, 0.0, st.w, st.h, fade(INK, 0.6));
         panel(MENU.x, MENU.y, MENU.w, MENU.h);
-        st.center("CÀI ĐẶT", st.w / 2.0, MENU.y + 62.0, 64, AMBER);
+        st.center(if v.live() { "TẠM DỪNG" } else { "CÀI ĐẶT" }, st.w / 2.0, MENU.y + 62.0, 64, AMBER);
         let label = |i: usize, s: &str| st.text(s, MENU.x + 36.0, row(i) + 35.0, 32, CREAM);
         for (i, name, level) in [(0, "Tiếng hiệu ứng", v.set.sfx), (1, "Tiếng xe nền", v.set.hum)] {
             label(i, name);

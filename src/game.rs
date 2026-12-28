@@ -56,6 +56,8 @@ pub struct Game {
     pub trips: u32,
     /// Mức kẹt 0..1, đầy là thua.
     pub jam: f32,
+    /// Tổng bức xúc đã gây ra do tai nạn và do kẹt xe.
+    pub anger: [f32; 2],
     pub time: f32,
     pub note: (String, f32),
     pub accidents: u32,
@@ -81,7 +83,7 @@ impl Game {
             map.edges[e].open = false;
         }
         let (risk, heat) = (vec![0.0; map.nodes.len() + map.edges.len()], vec![0.0; map.edges.len() * 2 * BINS]);
-        Game { risk, heat, hub: 0, sim: Sim::new(map, seed), budget: c.budget, trips: 0, jam: 0.0, time: 0.0, note: (String::new(), 0.0), accidents: 0, scenes: vec![], spawn_in: 0.0, roll_in: 1.0 }
+        Game { risk, heat, hub: 0, sim: Sim::new(map, seed), budget: c.budget, trips: 0, jam: 0.0, anger: [0.0; 2], time: 0.0, note: (String::new(), 0.0), accidents: 0, scenes: vec![], spawn_in: 0.0, roll_in: 1.0 }
     }
 
     pub fn over(&self) -> bool {
@@ -219,7 +221,20 @@ impl Game {
         self.scenes.iter_mut().for_each(|s| s.1 -= DT);
         self.scenes.retain(|s| s.1 > 0.0);
         let stuck = self.stuck() as f32 / self.sim.agents.len().max(20) as f32;
-        self.jam = (self.jam + ((stuck - 0.12) * 0.12).max(-0.003) * DT).clamp(0.0, 1.0);
+        let by = ((stuck - 0.12) * 0.12).max(-0.003) * DT;
+        self.anger[1] += by.max(0.0);
+        self.jam = (self.jam + by).clamp(0.0, 1.0);
+    }
+
+    /// Vì sao dân bức xúc, và ván sau nên làm gì.
+    pub fn verdict(&self) -> [String; 2] {
+        let crash = (self.anger[0] / (self.anger[0] + self.anger[1]).max(1e-6) * 100.0).round();
+        let tip = if crash >= 50.0 {
+            "Mẹo: bấm TAB xem nguy cơ tai nạn, đặt đèn và phân cách ở chỗ đỏ nhất."
+        } else {
+            "Mẹo: bấm TAB xem chỗ kẹt, thêm giây xanh cho hướng đông xe, mở đường."
+        };
+        [format!("Dân bức xúc vì: tai nạn {crash}%, kẹt xe {}%", 100.0 - crash), tip.into()]
     }
 
     /// Xác suất tai nạn mỗi giây, từng ngã tư rồi từng cạnh: ngã tư không đèn và đường không
@@ -258,6 +273,7 @@ impl Game {
             let (clear, anger) = if police { (3.0, 0.02) } else { (9.0, 0.05) };
             self.accidents += 1;
             self.jam += anger;
+            self.anger[0] += anger;
             self.scenes.push((at, clear));
             for a in self.sim.agents.iter_mut().filter(|a| a.bike.pos.distance(at) < 3.5) { a.held = clear }
         }
@@ -402,6 +418,15 @@ mod tests {
                 s.spawn(move || assert!(finished(600.0, 300.0, city).over()));
             }
         });
+    }
+
+    #[test]
+    fn the_verdict_names_the_bigger_cause() {
+        let mut g = Game::new(0, 1);
+        g.anger = [0.9, 0.3];
+        assert!(g.verdict()[0].contains("tai nạn 75%, kẹt xe 25%") && g.verdict()[1].contains("đặt đèn"));
+        g.anger = [0.2, 0.8];
+        assert!(g.verdict()[0].contains("tai nạn 20%, kẹt xe 80%") && g.verdict()[1].contains("giây xanh"));
     }
 
     #[test]
