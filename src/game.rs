@@ -12,6 +12,8 @@ const RUSH: f32 = 45.0;
 pub const BINS: usize = 6;
 /// Trọng số mẫu mới mỗi giây khi làm mượt nguy cơ và bản đồ nhiệt.
 const SMOOTH: f32 = 0.12;
+/// Mức bức xúc giảm ngay khi mở một con đường.
+const RELIEF: f32 = 0.1;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tool {
@@ -22,9 +24,9 @@ pub enum Tool {
 }
 
 pub const TOOLS: [(Tool, &str, i32); 4] = [
-    (Tool::Road, "Mở đường", 120),
+    (Tool::Road, "Mở đường", 70),
     (Tool::Light, "Đèn tín hiệu", 60),
-    (Tool::Median, "Dải phân cách", 40),
+    (Tool::Median, "Dải phân cách", 30),
     (Tool::Police, "Chốt CSGT", 50),
 ];
 
@@ -41,7 +43,7 @@ pub struct City {
 
 pub const CITIES: [City; 3] = [
     City { name: "Phố Cũ", hint: "Lưới phố nhỏ, thiếu vài đoạn nối", nx: 4, ny: 3, canal: None, closed: &[(1, 5), (6, 10), (4, 5), (2, 3)], budget: 150 },
-    City { name: "Bờ Kênh", hint: "Cả hai bờ dồn qua một cây cầu", nx: 5, ny: 3, canal: Some(1), closed: &[(1, 2), (11, 12), (3, 8), (12, 13)], budget: 150 },
+    City { name: "Bờ Kênh", hint: "Cả hai bờ dồn qua một cây cầu", nx: 5, ny: 3, canal: Some(1), closed: &[(1, 2), (11, 12), (3, 8), (12, 13)], budget: 300 },
     City {
         name: "Đô Thị Mới", hint: "Có vành đai, ruột còn trống", nx: 4, ny: 4, canal: None,
         closed: &[(2, 6), (4, 5), (5, 6), (5, 9), (6, 10), (9, 10), (9, 13), (10, 11)], budget: 250,
@@ -156,7 +158,11 @@ impl Game {
         if self.budget < cost { return Err("Không đủ ngân sách") }
         self.budget -= cost;
         match tool {
-            Tool::Road => map.edges[i].open = true,
+            Tool::Road => {
+                // Đường mới có sẵn dải phân cách, kẻo mở thêm đường lại thêm tai nạn.
+                map.edges[i] = Edge { open: true, median: true };
+                self.jam = (self.jam - RELIEF).max(0.0);
+            }
             Tool::Median => map.edges[i].median = true,
             // Lệch pha theo vị trí để hai ngã tư kề nhau không cùng đỏ.
             Tool::Light => map.nodes[i].control = Control::timed((i % map.nx + i / map.nx) as f32 * 7.0),
@@ -226,13 +232,13 @@ impl Game {
                 let d = a.bike.dir().abs();
                 a.bike.pos.distance(map.pos(n)) < HW + 3.0 && (d.x > d.y) == horiz
             }).count();
-            0.004 * (near(true) * near(false)) as f32
+            0.003 * (near(true) * near(false)) as f32
         });
         let edges = (0..map.edges.len()).map(|e| {
             if !map.edges[e].open || map.edges[e].median { return 0.0 }
             let (a, b) = map.ends(e);
             let on = |from: usize, to: usize| self.sim.agents.iter().filter(|x| (x.from, x.to) == (from, to) && x.bike.speed > 2.0).count();
-            0.0001 * (on(a, b) * on(b, a)) as f32
+            0.0002 * (on(a, b) * on(b, a)) as f32
         });
         nodes.chain(edges).collect()
     }
@@ -287,10 +293,8 @@ impl Game {
             Tool::Road if map.edges[i].open => "Đường đã mở".into(),
             Tool::Road => {
                 let (a, b) = map.ends(i);
-                match map.hops(a, b) {
-                    Some(n) => format!("Đi vòng {n} đoạn -> đi thẳng 1 đoạn"),
-                    None => "Nối hai khu chưa thông nhau".into(),
-                }
+                let way = map.hops(a, b).map_or("Nối hai khu chưa thông nhau".into(), |n| format!("Đi vòng {n} đoạn -> 1 đoạn"));
+                format!("{way}, có sẵn phân cách, bức xúc -{:.0}%", RELIEF * 100.0)
             }
             Tool::Light if map.nodes[i].control != Control::None => "Bấm để chọn rồi +/-, hoặc lăn chuột, Q/E: chỉnh giây xanh".into(),
             Tool::Light => format!("Nguy cơ tai nạn {}%/phút -> 0%", pct(self.node_risk(i))),
@@ -306,21 +310,18 @@ impl Game {
         self.sim.agents.iter().filter(|a| a.wait > self.patience()).count()
     }
 
-    /// Bot đặt đèn ở ngã tư đông nhất, rồi dải phân cách ở đoạn đông nhất; dùng để test và chụp ảnh.
+    /// Bot mở đường khi dân bức xúc, còn lại thì chặn chỗ nguy hiểm nhất so với giá tiền; dùng để test và chụp ảnh.
     pub fn bot_plan(&self) -> Option<(Tool, Vec2)> {
         let map = &self.sim.map;
-        let cars = |f: &dyn Fn(&Agent) -> bool| self.sim.agents.iter().filter(|a| f(a)).count();
-        let node = (0..map.nodes.len())
+        let road = (0..map.edges.len()).find(|&e| map.valid(e) && !map.edges[e].open).map(|e| (Tool::Road, map.mid(e)));
+        if self.jam > 0.3 && road.is_some() { return road }
+        let lights = (0..map.nodes.len())
             .filter(|&n| map.nodes[n].control == Control::None)
-            .max_by_key(|&n| cars(&|a| a.to == n));
-        let edge = map.open_edges()
+            .map(|n| (self.node_risk(n) / 60.0, Tool::Light, map.pos(n)));
+        let medians = map.open_edges()
             .filter(|&e| !map.edges[e].median)
-            .max_by_key(|&e| cars(&|a| map.edge(a.from, a.to) == e));
-        match (node, edge) {
-            (Some(n), _) => Some((Tool::Light, map.pos(n))),
-            (_, Some(e)) => Some((Tool::Median, map.mid(e))),
-            _ => None,
-        }
+            .map(|e| (self.edge_risk(e) / 30.0, Tool::Median, map.mid(e)));
+        lights.chain(medians).max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| (x.1, x.2)).or(road)
     }
     pub fn bot(&mut self) {
         if let Some((tool, p)) = self.bot_plan() { let _ = self.build(tool, p); }
@@ -338,10 +339,25 @@ mod tests {
         assert!(g.build(Tool::Median, mid).is_err(), "chưa có đường");
         assert_eq!(g.budget, 150);
         assert_eq!(g.build(Tool::Road, mid), Ok(()));
-        assert_eq!(g.budget, 30);
+        assert_eq!(g.budget, 80);
         assert_eq!(g.build(Tool::Road, mid), Err("Đã có rồi"));
+        assert_eq!(g.build(Tool::Median, mid), Err("Đã có rồi"), "đường mới có sẵn dải phân cách");
+        g.budget = 59;
         assert_eq!(g.build(Tool::Light, g.sim.map.pos(5)), Err("Không đủ ngân sách"));
-        assert_eq!(g.budget, 30);
+        assert_eq!(g.budget, 59);
+    }
+
+    #[test]
+    fn a_new_road_calms_people_but_never_below_zero() {
+        let mut g = Game::new(0, 1);
+        g.budget = 1000;
+        let shut: Vec<Vec2> = CITIES[0].closed.iter().map(|&(a, b)| g.sim.map.mid(g.sim.map.edge(a, b))).collect();
+        g.jam = 0.5;
+        g.build(Tool::Road, shut[0]).unwrap();
+        assert!((g.jam - 0.4).abs() < 1e-6);
+        g.jam = 0.05;
+        g.build(Tool::Road, shut[1]).unwrap();
+        assert_eq!(g.jam, 0.0);
     }
 
     #[test]
@@ -411,8 +427,8 @@ mod tests {
         std::thread::scope(|s| {
             for (city, seed) in [(0, 4), (0, 5), (0, 6), (1, 4), (2, 4)] {
                 s.spawn(move || {
-                    let built = s.spawn(move || play(city, true, 400.0, seed));
-                    let idle = play(city, false, 333.0, seed);
+                    let built = s.spawn(move || play(city, true, 480.0, seed));
+                    let idle = play(city, false, 400.0, seed);
                     let built = built.join().unwrap();
                     assert!(idle.over(), "không làm gì mà phố vẫn ổn");
                     assert!(built.time > idle.time * 1.2, "xây dựng không giúp được gì");
